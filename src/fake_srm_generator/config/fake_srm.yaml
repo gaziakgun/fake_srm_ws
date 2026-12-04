@@ -1,0 +1,41 @@
+fake_srm_action_server:
+  ros__parameters:
+    odom_topic: /localization/kinematic_state   # Autoware ego odometry (map frame)
+    srm_topic: /v2x/srm                          # cuip_v2x_emergency_yield srm_topic
+    projector_topic: /map/map_projector_info     # the ONLY source of the map projection
+    marker_topic: /fake_srm/ambulance_marker
+    map_frame: map
+    # Optional cross-check against the received projector origin (deg). .nan = off.
+    # If set and different by > 1e-7 deg, the projector is rejected and goals fail.
+    map_origin_lat: .nan
+    map_origin_lon: .nan
+    # SRM fields; the defaults are what the yield node accepts.
+    station_id: 19                 # yield node station_id
+    lane: 1
+    signal_group: 1
+    intersection: fake_srm_test
+    vehicle_type: emergency
+    request_type: preemptionRequest
+    odom_timeout_s: 0.5            # abort and stop publishing if localization goes stale
+    breadcrumb_step_m: 0.3
+    # Ambulance path: breadcrumb = behind the ego it follows the path the ego
+    # drove (through a pulled-over ego); lanelet = centerline of the ego's
+    # ORIGINAL route lanelets (route at goal start + vector map), so it passes
+    # beside a pulled-over ego. lanelet needs route_topic and vector_map_topic.
+    ambulance_path_source: breadcrumb
+    route_topic: /planning/mission_planning/route
+    vector_map_topic: /map/vector_map
+    # Copies of the yield node's release settings, used to validate goals.
+    yield_release_distance_m: 150.0
+    yield_release_confirmation_s: 2.0
+    release_margin_m: 20.0         # pass_distance_m must be > 150 + 20
+    # Output: srm (legacy) | bsm | both (a goal's output_format overrides it).
+    output_format: srm
+    bsm_topic: /v2x/bsm                          # cuip_v2x_emergency_yield bsm_topic
+    bsm_rate_hz: 10.0
+    lightbar_active: true                        # BSM vehicleAlerts.lightsUse inUse / notInUse
+    siren_active: true                           # BSM vehicleAlerts.sirenUse inUse / notInUse
+    response_type: emergency                     # BSM vehicleAlerts.responseType (J2735 name)
+    # true: every SRM carries the optional J2735 fields (timeStamp/second/sequenceNumber,
+    # requestor position/heading/speed); otherwise only when a goal asks for them.
+    srm_optional_fields: false

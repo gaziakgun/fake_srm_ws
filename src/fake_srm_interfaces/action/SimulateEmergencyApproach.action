@@ -1,0 +1,67 @@
+# Simulate an ambulance approaching the ego AV from BEHIND, passing it, and
+# driving away, while publishing fake SRMs (std_msgs/String JSON on /v2x/srm).
+# Behind the ego, the ambulance follows the path the ego actually drove
+# (breadcrumb). Ahead of the ego, it is extrapolated along the ego's
+# current heading.
+#
+# cuip_v2x_emergency_yield uses the EUCLIDEAN ego-ambulance distance:
+# trigger <= 100 m (held 0.5 s), release > 150 m held for 2 s of SRM samples.
+# When this goal ends the SRMs stop; the yield node then sees an SRM timeout,
+# which HOLDS an active yield. So pass_distance_m must be beyond the release
+# radius (enforced: > yield_release_distance_m + release_margin_m, 150 + 20
+# by default) and the ambulance must stay outside 150 m for >= 2 s before
+# the goal ends.
+
+# ---------------- Goal ----------------
+float64 initial_gap_m          # distance behind ego along path at start (e.g. 160.0)
+float64 ambulance_speed_mps    # ambulance speed (e.g. 15.0)
+float64 publish_rate_hz        # SRM rate, 1..50 (e.g. 10.0; yield SRM timeout is 1 s)
+float64 max_duration_s         # hard timeout (e.g. 120.0)
+float64 pass_distance_m        # finish when ambulance is this far AHEAD of ego (e.g. 180.0)
+float64 lateral_offset_m       # + = left of ego path (e.g. 3.5 = adjacent lane), 0 = same path
+uint32 requestor_id            # stationID written into the SRM (0 -> station_id param, 19)
+# ---- scenario (emergency-vehicle classifier tests). All but behind/parallel need
+# ambulance_path_source lanelet. Unset fields keep the original behaviour.
+string scenario                # '' = behind | ahead | oncoming | parallel | path
+float64 stop_at_s              # ahead: stop after this many seconds (0 = never)
+float64 stop_duration_s        # ahead: standstill duration, then drive on (red light)
+string path_lanelets           # path: comma-separated lanelet ids the ambulance drives along
+float64 conflict_eta_s         # path: seconds until it reaches the first conflict with the ego
+                               # route (0 = the ego's ETA at its current speed; <0 = path start)
+# ---- network model ----
+bool include_timestamps        # J2735 timeStamp/second/sequenceNumber; source time = wall UTC + clock_skew_s
+bool include_heading_speed     # requestor position heading/speed
+float64 latency_mean_s         # publication delay (normal, truncated at 0)
+float64 latency_jitter_s
+float64 drop_rate              # 0..1, messages never published
+float64 clock_skew_s           # added to the source timestamp
+uint32 random_seed             # 0 = nondeterministic
+# ---- input format ----
+string output_format           # '' = node parameter output_format | srm | bsm | both
+# ---- BSM perturbations (classifier input tests) ----
+float64 bsm_id_rotation_s      # >0: BSM TemporaryID becomes station_id + 1000*k every this many seconds
+                               # (k = 0, 1, ...; the SRM keeps station_id); 0 = stable id
+float64 bsm_drop_start_s       # BSM silence window (SRMs continue): starts this long after the goal start
+float64 bsm_drop_duration_s    # window length; 0 = no drop
+---
+# ---------------- Result ----------------
+bool success
+string message
+bool passed                    # ambulance overtook the ego
+float64 min_abs_gap_m
+uint32 srm_count
+float64 elapsed_s
+---
+# ---------------- Feedback ----------------
+float64 gap_m                  # >0 ambulance behind, <0 ambulance ahead (arc length)
+float64 distance_m             # Euclidean ambulance-ego distance (what the yield node uses)
+bool passed
+float64 ambulance_speed_mps
+float64 ego_speed_mps
+float64 time_to_reach_s        # time until ambulance reaches ego, -1 if not closing or already passed
+float64 ambulance_x            # map frame
+float64 ambulance_y
+float64 ambulance_heading_deg  # J2735 convention: clockwise from north
+float64 ambulance_lat          # from the TransverseMercator inverse of /map/map_projector_info
+float64 ambulance_lon
+uint32 srm_count
