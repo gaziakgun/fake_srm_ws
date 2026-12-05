@@ -43,6 +43,20 @@ float64 bsm_id_rotation_s      # >0: BSM TemporaryID becomes station_id + 1000*k
                                # (k = 0, 1, ...; the SRM keeps station_id); 0 = stable id
 float64 bsm_drop_start_s       # BSM silence window (SRMs continue): starts this long after the goal start
 float64 bsm_drop_duration_s    # window length; 0 = no drop
+# ---- conflict / consistency perturbations (classifier input tests; 0 = off) ----
+float64 srm_position_offset_m  # SRM position moved along the heading (+ = ahead of the true position)
+float64 srm_position_drift_mps # offset grows by this much per second from srm_offset_start_s
+float64 srm_offset_start_s     # offset window start, s after the goal start
+float64 srm_offset_end_s       # offset window end (0 = until the goal ends)
+float64 srm_offset_max_m       # |offset| cap (0 = none)
+float64 bsm_speed_bias_mps     # added to the REPORTED BSM speed only (true path unchanged)
+float64 bsm_heading_bias_deg   # added to the REPORTED BSM heading only
+bool second_vehicle            # a second emergency vehicle (own station id, BSM/SRM as output_format)
+uint32 second_station_id       # 0 = first station id + 1
+float64 second_longitudinal_m  # + = behind the first vehicle along the path
+float64 second_lateral_m       # + = left of the first vehicle
+bool second_rotate_ids         # the second vehicle's BSM id rotates too (bsm_id_rotation_s)
+float64 second_rotation_phase_s  # its rotation runs this much ahead (0 = rotates with the first)
 ---
 # ---------------- Result ----------------
 bool success

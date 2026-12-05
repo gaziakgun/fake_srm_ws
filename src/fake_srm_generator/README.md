@@ -43,6 +43,21 @@ Goal fields for the classifier input tests (0 = off):
 - `bsm_drop_start_s`, `bsm_drop_duration_s`: no BSM in this window after the goal start (SRMs
   continue), to exercise the fallback to the SRM.
 
+Conflict / consistency perturbations (`perturbations.py`; goal fields, 0 / false = off):
+- `srm_position_offset_m`, `srm_position_drift_mps`: the SRM position (wrapper `lat`/`lon`
+  and, when sent, `requestor.position`) is moved along the vehicle heading by
+  `offset + drift*(t - srm_offset_start_s)` (+ = ahead of the true position) inside
+  [`srm_offset_start_s`, `srm_offset_end_s`) (end 0 = to the end), capped at
+  `srm_offset_max_m` (0 = no cap). The BSM keeps the true position: a BSM/SRM conflict.
+  Example: drift 0 -> 20 m over 20 s = `srm_position_drift_mps: 1, srm_offset_max_m: 20`;
+- `bsm_speed_bias_mps`, `bsm_heading_bias_deg`: added to the REPORTED BSM speed / heading
+  only; the true path and positions are unchanged (measured vs derived disagreement);
+- `second_vehicle`: a second emergency vehicle, station `second_station_id` (0 = first + 1),
+  `second_longitudinal_m` behind (+) the first along the path and `second_lateral_m` to its
+  left (+), same speed, BSM/SRM as `output_format`. `second_rotate_ids`: its BSM id rotates
+  with `bsm_id_rotation_s` too (`second_station_id + 1000 k`), `second_rotation_phase_s`
+  ahead of the first one's rotation (0 = simultaneous). The goal ends when both have passed.
+
 `srm_optional_fields: true` adds the J2735 optional SRM fields (timeStamp/second/sequenceNumber,
 requestor.position with heading and speed).
 

@@ -25,7 +25,7 @@ from nav_msgs.msg import Odometry
 from visualization_msgs.msg import Marker
 
 from fake_srm_interfaces.action import SimulateEmergencyApproach
-from fake_srm_generator import bsm_builder, srm_builder
+from fake_srm_generator import bsm_builder, perturbations, srm_builder
 from fake_srm_generator.goal_check import check_goal
 from fake_srm_generator.projection import TmercProjection
 from fake_srm_generator.trajectory import (
@@ -219,6 +219,7 @@ class FakeSrmActionServer(Node):
         if g.output_format not in ('',) + OUTPUT_FORMATS:
             bad.append(f'output_format in {OUTPUT_FORMATS} or empty')
         bad += bsm_builder.check_perturbation(g.bsm_id_rotation_s, g.bsm_drop_start_s, g.bsm_drop_duration_s)
+        bad += perturbations.check_goal(g)
         if bad:
             log.error('Goal rejected, need: ' + ', '.join(bad))
             return GoalResponse.REJECT
@@ -249,6 +250,7 @@ class FakeSrmActionServer(Node):
         g = goal_handle.request
         result = SimulateEmergencyApproach.Result()
         station_id = g.requestor_id or self.station_id
+        station2 = perturbations.second_station_id(station_id, g.second_station_id) if g.second_vehicle else None
         scenario = g.scenario or 'behind'
         with self._lock:
             proj = self._proj
@@ -324,7 +326,13 @@ class FakeSrmActionServer(Node):
             f'drop={g.drop_rate:g}, skew={g.clock_skew_s:g} s, output_format={fmt}'
             + (f' (bsm {self.bsm_rate_hz:g} Hz, lights={self.lightbar_active}, siren={self.siren_active}, '
                f'responseType={self.response_type}, id_rotation={g.bsm_id_rotation_s:g} s, '
-               f'drop={g.bsm_drop_start_s:g}+{g.bsm_drop_duration_s:g} s)' if send_bsm else '')
+               f'drop={g.bsm_drop_start_s:g}+{g.bsm_drop_duration_s:g} s, speed_bias={g.bsm_speed_bias_mps:g} m/s, '
+               f'heading_bias={g.bsm_heading_bias_deg:g} deg)' if send_bsm else '')
+            + (f', srm_offset={g.srm_position_offset_m:g} m + {g.srm_position_drift_mps:g} m/s '
+               f'[{g.srm_offset_start_s:g}, {g.srm_offset_end_s or "end"}] cap {g.srm_offset_max_m:g}'
+               if send_srm and (g.srm_position_offset_m or g.srm_position_drift_mps) else '')
+            + (f', second vehicle {station2}: {g.second_longitudinal_m:g} m behind, {g.second_lateral_m:g} m left, '
+               f'rotate={g.second_rotate_ids} phase={g.second_rotation_phase_s:g} s' if station2 is not None else '')
             + (', srm_optional_fields' if srm_full and send_srm else ''))
 
         def finish(success, text, state):
@@ -376,6 +384,11 @@ class FakeSrmActionServer(Node):
                                 if motion.direction < 0:
                                     ayaw += math.pi
                                 ref_s = amb_s if path is route_path else route_path.project(ax, ay)
+                                if station2 is not None:
+                                    bx, by, byaw = path.offset(amb_s - motion.direction*g.second_longitudinal_m,
+                                                               g.lateral_offset_m + g.second_lateral_m)
+                                    if motion.direction < 0:
+                                        byaw += math.pi
                             else:
                                 lx, ly, ls = self._crumb.pts[-1]
                                 ego_s = ls + math.hypot(ego_x - lx, ego_y - ly)
@@ -383,6 +396,10 @@ class FakeSrmActionServer(Node):
                                     self._crumb, amb_s, ego_x, ego_y, ego_yaw, ego_s,
                                     g.lateral_offset_m)
                                 ref_s = amb_s
+                                if station2 is not None:
+                                    bx, by, byaw = ambulance_pose(
+                                        self._crumb, amb_s - g.second_longitudinal_m, ego_x, ego_y, ego_yaw,
+                                        ego_s, g.lateral_offset_m + g.second_lateral_m)
                             gap = ego_s - ref_s     # >0 behind, <0 ahead
                     last = now
                     if stale:
@@ -394,31 +411,48 @@ class FakeSrmActionServer(Node):
                         passed = True
                         self.get_logger().info('Oncoming ambulance passed the ego vehicle')
                     min_abs_gap = min(min_abs_gap, abs(gap))
+                    elapsed = now - t0
+                    soff = perturbations.srm_offset_m(elapsed, g.srm_position_offset_m, g.srm_position_drift_mps,
+                                                      g.srm_offset_start_s, g.srm_offset_end_s, g.srm_offset_max_m)
+                    vehicles = [(station_id, ax, ay, ayaw, perturbations.rotated_id(
+                        station_id, elapsed, g.bsm_id_rotation_s))]
+                    if station2 is not None:
+                        vehicles.append((station2, bx, by, byaw, perturbations.rotated_id(
+                            station2, elapsed, g.bsm_id_rotation_s if g.second_rotate_ids else 0.,
+                            g.second_rotation_phase_s)))
+                    for vid, vx, vy, vyaw, vbsm_id in vehicles:
+                        lat, lon = proj.inverse(vx, vy)
+                        heading = enu_yaw_to_j2735_heading_deg(vyaw)
+                        if due_srm:
+                            timed = g.include_timestamps or srm_full
+                            kin = g.include_heading_speed or srm_full
+                            slat, slon = proj.inverse(*perturbations.offset_xy(vx, vy, vyaw, soff)) if soff else (lat, lon)
+                            srm = srm_builder.build_srm(
+                                lat=slat, lon=slon, station_id=vid, lane=self.lane,
+                                signal_group=self.signal_group, intersection=self.intersection,
+                                vehicle_type=self.vehicle_type, request_type=self.request_type,
+                                source_utc=time.time() + g.clock_skew_s if timed else None,
+                                msg_count=seq if timed else None,
+                                heading_deg=heading if kin else None,
+                                speed_mps=amb_v if kin else None, position=kin, elevation_m=ego_z)
+                            net.submit(now, srm_builder.to_msg(srm))
+                        in_drop = bsm_builder.perturbed_id(vid, elapsed, 0., g.bsm_drop_start_s,
+                                                           g.bsm_drop_duration_s) is None
+                        if due_bsm and not in_drop:
+                            rh, rv = perturbations.biased_kinematics(heading, amb_v, g.bsm_heading_bias_deg,
+                                                                     g.bsm_speed_bias_mps)
+                            bsm = bsm_builder.build_bsm(
+                                lat=lat, lon=lon, station_id=vbsm_id, source_utc=time.time() + g.clock_skew_s,
+                                msg_count=bseq, heading_deg=rh, speed_mps=rv, elevation_m=ego_z,
+                                lightbar_active=self.lightbar_active, siren_active=self.siren_active,
+                                response_type=self.response_type)
+                            bnet.submit(now, srm_builder.to_msg(bsm))
+                    if due_srm:
+                        seq += 1
+                    if due_bsm and not in_drop:
+                        bseq += 1
                     lat, lon = proj.inverse(ax, ay)
                     heading = enu_yaw_to_j2735_heading_deg(ayaw)
-                    if due_srm:
-                        timed = g.include_timestamps or srm_full
-                        kin = g.include_heading_speed or srm_full
-                        srm = srm_builder.build_srm(
-                            lat=lat, lon=lon, station_id=station_id, lane=self.lane,
-                            signal_group=self.signal_group, intersection=self.intersection,
-                            vehicle_type=self.vehicle_type, request_type=self.request_type,
-                            source_utc=time.time() + g.clock_skew_s if timed else None,
-                            msg_count=seq if timed else None,
-                            heading_deg=heading if kin else None,
-                            speed_mps=amb_v if kin else None, position=kin, elevation_m=ego_z)
-                        seq += 1
-                        net.submit(now, srm_builder.to_msg(srm))
-                    bsm_id = bsm_builder.perturbed_id(station_id, now - t0, g.bsm_id_rotation_s,
-                                                      g.bsm_drop_start_s, g.bsm_drop_duration_s)
-                    if due_bsm and bsm_id is not None:
-                        bsm = bsm_builder.build_bsm(
-                            lat=lat, lon=lon, station_id=bsm_id, source_utc=time.time() + g.clock_skew_s,
-                            msg_count=bseq, heading_deg=heading, speed_mps=amb_v, elevation_m=ego_z,
-                            lightbar_active=self.lightbar_active, siren_active=self.siren_active,
-                            response_type=self.response_type)
-                        bseq += 1
-                        bnet.submit(now, srm_builder.to_msg(bsm))
                     self._publish_marker(ax, ay, ego_z, ayaw)
                     closing = (g.ambulance_speed_mps - ego_v if scenario != 'oncoming'
                                else g.ambulance_speed_mps + ego_v)
@@ -435,10 +469,12 @@ class FakeSrmActionServer(Node):
                     fb.ambulance_lat, fb.ambulance_lon = lat, lon
                     fb.srm_count = seq + bseq
                     goal_handle.publish_feedback(fb)
-                    if scenario in ('behind', 'parallel') and -gap >= g.pass_distance_m:
+                    last_gap = gap + (g.second_longitudinal_m if station2 is not None else 0.)
+                    if scenario in ('behind', 'parallel') and -max(gap, last_gap) >= g.pass_distance_m:
                         return finish(True, f'ambulance passed and is {g.pass_distance_m:g} m ahead',
                                       'succeed')
-                    if scenario == 'oncoming' and gap >= g.pass_distance_m:
+                    if scenario == 'oncoming' and min(gap, gap - (g.second_longitudinal_m if station2 is not None
+                                                                   else 0.)) >= g.pass_distance_m:
                         return finish(True, f'oncoming ambulance is {g.pass_distance_m:g} m behind',
                                       'succeed')
                     if scenario == 'path' and amb_s >= path.length + g.pass_distance_m:
