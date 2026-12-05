@@ -10,6 +10,7 @@ Positions are converted map XY -> lat/lon only with the projector received on
 received every goal is rejected and nothing is published.
 """
 import math
+import random
 import threading
 import time
 
@@ -306,6 +307,8 @@ class FakeSrmActionServer(Node):
         bnet = Network(g.latency_mean_s, g.latency_jitter_s, g.drop_rate,
                        g.random_seed + 1 if g.random_seed else 0)
         srm_full = self.srm_optional_fields
+        noise_sigma = perturbations.bsm_noise_sigma(g.bsm_accuracy_m, g.bsm_position_noise_m)
+        noise_rnd = random.Random(g.random_seed + 2 if g.random_seed else None)
         period = 1.0 / g.publish_rate_hz
         bsm_period = 1.0 / self.bsm_rate_hz
         t0 = time.monotonic()
@@ -327,7 +330,8 @@ class FakeSrmActionServer(Node):
             + (f' (bsm {self.bsm_rate_hz:g} Hz, lights={self.lightbar_active}, siren={self.siren_active}, '
                f'responseType={self.response_type}, id_rotation={g.bsm_id_rotation_s:g} s, '
                f'drop={g.bsm_drop_start_s:g}+{g.bsm_drop_duration_s:g} s, speed_bias={g.bsm_speed_bias_mps:g} m/s, '
-               f'heading_bias={g.bsm_heading_bias_deg:g} deg)' if send_bsm else '')
+               f'heading_bias={g.bsm_heading_bias_deg:g} deg, accuracy={g.bsm_accuracy_m:g} m, noise={noise_sigma:g} m)'
+               if send_bsm else '')
             + (f', srm_offset={g.srm_position_offset_m:g} m + {g.srm_position_drift_mps:g} m/s '
                f'[{g.srm_offset_start_s:g}, {g.srm_offset_end_s or "end"}] cap {g.srm_offset_max_m:g}'
                if send_srm and (g.srm_position_offset_m or g.srm_position_drift_mps) else '')
@@ -441,8 +445,11 @@ class FakeSrmActionServer(Node):
                         if due_bsm and not in_drop:
                             rh, rv = perturbations.biased_kinematics(heading, amb_v, g.bsm_heading_bias_deg,
                                                                      g.bsm_speed_bias_mps)
+                            blat, blon = (proj.inverse(*perturbations.noisy_xy(vx, vy, noise_sigma, noise_rnd))
+                                          if noise_sigma > 0 else (lat, lon))
                             bsm = bsm_builder.build_bsm(
-                                lat=lat, lon=lon, station_id=vbsm_id, source_utc=time.time() + g.clock_skew_s,
+                                lat=blat, lon=blon, station_id=vbsm_id, source_utc=time.time() + g.clock_skew_s,
+                                accuracy_m=perturbations.bsm_accuracy(g.bsm_accuracy_m),
                                 msg_count=bseq, heading_deg=rh, speed_mps=rv, elevation_m=ego_z,
                                 lightbar_active=self.lightbar_active, siren_active=self.siren_active,
                                 response_type=self.response_type)

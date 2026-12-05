@@ -8,6 +8,8 @@
 - Second vehicle: a second emergency vehicle with its own station id, offset
   longitudinally (+ = behind the first, along the path) and laterally (+ = left of the
   first) from the first one, same speed. Optionally with rotating BSM ids as well.
+- BSM accuracy / noise: ``bsm_accuracy_m`` is reported in coreData.accuracy, and white
+  Gaussian noise (``bsm_noise_sigma``) is added to the BSM position (SRM unchanged).
 """
 import math
 
@@ -51,13 +53,35 @@ def rotated_id(station_id, elapsed_s, rotation_s=0., phase_s=0.):
     return (station_id + ROTATION_STEP*k) % 4294967296
 
 
+def bsm_accuracy(accuracy_m):
+    """build_bsm ``accuracy_m``: None (not sent) for 0, else the value (<0: unavailable)."""
+    return None if accuracy_m == 0 else accuracy_m
+
+
+def bsm_noise_sigma(accuracy_m, noise_m):
+    """Per-axis BSM position noise: ``noise_m`` > 0; 0 = matching the reported accuracy;
+    < 0 = none."""
+    if noise_m > 0:
+        return noise_m
+    if noise_m < 0:
+        return 0.
+    return max(0., accuracy_m)
+
+
+def noisy_xy(x, y, sigma, rnd):
+    """(x, y) plus white Gaussian noise ``sigma`` per axis (``rnd``: random.Random)."""
+    if sigma <= 0:
+        return x, y
+    return x + rnd.gauss(0., sigma), y + rnd.gauss(0., sigma)
+
+
 def check_goal(g):
     """Goal-validation messages for the perturbation fields (empty: valid)."""
     bad = []
     finite = {k: getattr(g, k) for k in (
         'srm_position_offset_m', 'srm_position_drift_mps', 'srm_offset_start_s', 'srm_offset_end_s',
         'srm_offset_max_m', 'bsm_speed_bias_mps', 'bsm_heading_bias_deg', 'second_longitudinal_m',
-        'second_lateral_m', 'second_rotation_phase_s')}
+        'second_lateral_m', 'second_rotation_phase_s', 'bsm_accuracy_m', 'bsm_position_noise_m')}
     bad += [f'{k} finite' for k, v in finite.items() if not math.isfinite(v)]
     if bad:
         return bad
@@ -66,6 +90,8 @@ def check_goal(g):
             bad.append(f'{k} >= 0')
     if g.srm_offset_end_s and g.srm_offset_end_s <= g.srm_offset_start_s:
         bad.append('srm_offset_end_s > srm_offset_start_s (or 0)')
+    if g.bsm_accuracy_m > 12.7 or g.bsm_position_noise_m > 20:
+        bad.append('bsm_accuracy_m <= 12.7 and bsm_position_noise_m <= 20')
     if abs(g.bsm_speed_bias_mps) > 50:
         bad.append('|bsm_speed_bias_mps| <= 50')
     if g.second_vehicle:

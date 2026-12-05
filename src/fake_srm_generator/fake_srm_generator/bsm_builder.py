@@ -64,9 +64,20 @@ def perturbed_id(station_id, elapsed_s, rotation_s=0., drop_start_s=0., drop_dur
     return (station_id + ROTATION_STEP*k) % 4294967296
 
 
+def accuracy_codes(accuracy_m):
+    """J2735 PositionalAccuracy for a circular 1-sigma accuracy (<= 0: unavailable)."""
+    if not math.isfinite(accuracy_m) or accuracy_m <= 0:
+        return {'semiMajor': 255, 'semiMinor': 255, 'orientation': 65535}
+    code = max(1, min(254, int(round(accuracy_m/.05))))
+    return {'semiMajor': code, 'semiMinor': code, 'orientation': 0}
+
+
 def build_bsm(*, lat, lon, station_id=19, source_utc=None, msg_count=0, heading_deg=None, speed_mps=None,
-              elevation_m=None, lightbar_active=True, siren_active=True, response_type='emergency'):
-    """``heading_deg``/``speed_mps`` None -> the J2735 'unavailable' codes."""
+              elevation_m=None, lightbar_active=True, siren_active=True, response_type='emergency',
+              accuracy_m=None):
+    """``heading_deg``/``speed_mps`` None -> the J2735 'unavailable' codes.
+    ``accuracy_m``: None -> no coreData.accuracy; <= 0 -> the 'unavailable' codes; else
+    semiMajor = semiMinor = accuracy (0.05 m units, 254 = >= 12.7 m), orientation 0."""
     lat, lon = float(lat), float(lon)
     if not (math.isfinite(lat) and math.isfinite(lon) and -90 < lat < 90 and -180 <= lon <= 180):
         raise ValueError(f'invalid lat/lon ({lat}, {lon})')
@@ -82,6 +93,8 @@ def build_bsm(*, lat, lon, station_id=19, source_utc=None, msg_count=0, heading_
         'speed': 8191 if speed_mps is None else min(8190, max(0, int(round(speed_mps/.02)))),
         'heading': 28800 if heading_deg is None else int(round((heading_deg % 360.)/.0125)) % 28800,
     }
+    if accuracy_m is not None:
+        core['accuracy'] = accuracy_codes(accuracy_m)
     alerts = {'sspRights': 0, 'sirenUse': 'inUse' if siren_active else 'notInUse',
               'lightsUse': 'inUse' if lightbar_active else 'notInUse', 'multi': 'unavailable',
               'responseType': response_type}

@@ -56,7 +56,11 @@ Conflict / consistency perturbations (`perturbations.py`; goal fields, 0 / false
   `second_longitudinal_m` behind (+) the first along the path and `second_lateral_m` to its
   left (+), same speed, BSM/SRM as `output_format`. `second_rotate_ids`: its BSM id rotates
   with `bsm_id_rotation_s` too (`second_station_id + 1000 k`), `second_rotation_phase_s`
-  ahead of the first one's rotation (0 = simultaneous). The goal ends when both have passed.
+  ahead of the first one's rotation (0 = simultaneous). The goal ends when both have passed;
+- `bsm_accuracy_m`: reported BSM `coreData.accuracy` (semiMajor = semiMinor, 1 sigma,
+  orientation 0); 0 = not sent, < 0 = the "unavailable" codes. `bsm_position_noise_m`: white
+  Gaussian noise sigma per axis on the BSM position (SRM unchanged); 0 = the same as
+  `bsm_accuracy_m` (matching), < 0 = none. Seeded by `random_seed` (+2).
 
 `srm_optional_fields: true` adds the J2735 optional SRM fields (timeStamp/second/sequenceNumber,
 requestor.position with heading and speed).

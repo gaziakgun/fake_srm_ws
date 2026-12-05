@@ -1,16 +1,19 @@
 """Perturbation options of the generator (EV classifier conflict tests)."""
 import math
+
+import pytest
 from types import SimpleNamespace
 
-from fake_srm_generator.perturbations import (biased_kinematics, check_goal, offset_xy, rotated_id,
-                                              second_station_id, srm_offset_m)
+from fake_srm_generator.bsm_builder import accuracy_codes, build_bsm
+from fake_srm_generator.perturbations import (biased_kinematics, bsm_accuracy, bsm_noise_sigma, check_goal,
+                                              noisy_xy, offset_xy, rotated_id, second_station_id, srm_offset_m)
 
 
 def goal(**kw):
     base = dict(srm_position_offset_m=0., srm_position_drift_mps=0., srm_offset_start_s=0., srm_offset_end_s=0.,
                 srm_offset_max_m=0., bsm_speed_bias_mps=0., bsm_heading_bias_deg=0., second_vehicle=False,
                 second_station_id=0, second_longitudinal_m=0., second_lateral_m=0., second_rotate_ids=False,
-                second_rotation_phase_s=0., requestor_id=19)
+                second_rotation_phase_s=0., requestor_id=19, bsm_accuracy_m=0., bsm_position_noise_m=0.)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -68,3 +71,35 @@ def test_goal_validation():
     assert check_goal(goal(second_vehicle=True))                                  # no offset
     assert check_goal(goal(second_vehicle=True, second_lateral_m=30.))
     assert check_goal(goal(second_vehicle=True, second_lateral_m=3., second_station_id=19))
+
+
+def test_bsm_accuracy_codes_and_message():
+    assert accuracy_codes(1.) == {'semiMajor': 20, 'semiMinor': 20, 'orientation': 0}
+    assert accuracy_codes(.5)['semiMajor'] == 10
+    assert accuracy_codes(20.)['semiMajor'] == 254          # >= 12.7 m
+    assert accuracy_codes(-1.) == {'semiMajor': 255, 'semiMinor': 255, 'orientation': 65535}
+    core = build_bsm(lat=35., lon=-85., accuracy_m=2.)['value'][1]['coreData']
+    assert core['accuracy']['semiMajor'] == 40
+    assert 'accuracy' not in build_bsm(lat=35., lon=-85.)['value'][1]['coreData']
+    assert bsm_accuracy(0.) is None and bsm_accuracy(1.5) == 1.5 and bsm_accuracy(-1.) == -1.
+
+
+def test_bsm_noise_matches_the_accuracy_unless_overridden():
+    import random
+    import statistics
+    assert bsm_noise_sigma(1., 0.) == 1.         # matching
+    assert bsm_noise_sigma(1., 2.) == 2.         # explicit
+    assert bsm_noise_sigma(1., -1.) == 0.        # none
+    assert bsm_noise_sigma(-1., 0.) == 0.        # unavailable accuracy: no noise
+    assert noisy_xy(3., 4., 0., random.Random(1)) == (3., 4.)
+    rnd = random.Random(7)
+    pts = [noisy_xy(0., 0., 2., rnd) for _ in range(4000)]
+    assert statistics.pstdev(p[0] for p in pts) == pytest.approx(2., rel=.06)
+    assert statistics.pstdev(p[1] for p in pts) == pytest.approx(2., rel=.06)
+
+
+def test_accuracy_goal_validation():
+    assert check_goal(goal(bsm_accuracy_m=2., bsm_position_noise_m=1.)) == []
+    assert check_goal(goal(bsm_accuracy_m=13.))
+    assert check_goal(goal(bsm_position_noise_m=25.))
+    assert check_goal(goal(bsm_accuracy_m=math.nan))

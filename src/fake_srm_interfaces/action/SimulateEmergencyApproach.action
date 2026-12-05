@@ -57,6 +57,9 @@ float64 second_longitudinal_m  # + = behind the first vehicle along the path
 float64 second_lateral_m       # + = left of the first vehicle
 bool second_rotate_ids         # the second vehicle's BSM id rotates too (bsm_id_rotation_s)
 float64 second_rotation_phase_s  # its rotation runs this much ahead (0 = rotates with the first)
+# ---- BSM position accuracy / noise (adaptive association gate tests) ----
+float64 bsm_accuracy_m         # reported coreData.accuracy semi-major/minor (1 sigma); 0 = not sent, <0 = 'unavailable'
+float64 bsm_position_noise_m   # white noise sigma per axis on the BSM position; 0 = same as bsm_accuracy_m, <0 = none
 ---
 # ---------------- Result ----------------
 bool success
