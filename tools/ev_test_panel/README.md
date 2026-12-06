@@ -1,37 +1,37 @@
 # EV classifier test panel (SIM ONLY)
 
-A button panel for `/home/gazi/ev_classifier_work/MANUAL_RUN.md` (ev-classifier-freeze-2),
-for the planning simulator only. Start it with:
+A test panel for `/home/gazi/ev_classifier_work/MANUAL_RUN.md` (ev-classifier-freeze-2), for the
+planning simulator only.
 
-```bash
-/home/gazi/ev_classifier_work/panel/run_panel.sh
-```
+## Architecture
+- **Backend `ev_test_runner`** (package `src/ev_test_tools`). All the logic lives here:
+  - the safety lock, re-checked before every action;
+  - the scenario automation (a–g and Run all);
+  - the operator actions, Stop and Shutdown;
+  - PASS/FAIL;
+  - the MANUAL_RUN.md commands, verbatim.
 
-`~/ev_classifier_work/panel` is a symlink to this directory. The script sources the workspaces itself.
-It uses only PyQt5 and rclpy, both already installed.
+  It exposes `std_srvs/Trigger` services under `/ev_test/` and publishes JSON status on
+  `/ev_test/status` and `/ev_test/scenarios`. It is independent of RViz.
+- **RViz panel** (package `src/ev_test_panel_rviz`, class `ev_test_panel_rviz/EvTestPanel`).
+  Thin: it renders the status and calls the services. It never runs commands itself.
+  `~/ev_classifier_work/rviz/v2x_verify.rviz` loads it.
+- **PyQt client** (`ros2 run ev_test_tools ev_test_qt_panel`, or `run_panel.sh`). The same thin
+  client, plus Start Sim, Shutdown all (including the sim), Kill leftovers and the 60 s plot.
 
 ## Safety lock
-Only Start Sim / Yield / Generator, Stop and Shutdown work without the lock. Every other button is
-refused (and re-checked before each command) unless all of these hold:
+Only the Start, Stop, Shutdown and Kill leftovers actions work without the lock. Every other
+action is refused, and re-checked before each command, unless all of these hold:
+- `ROS_DOMAIN_ID` is 0;
 - `simple_planning_simulator` is running;
-- no vehicle or bridge node is present (`pacmod`, `vehicle_interface`, `carla`, `socketcan`, ...);
+- no vehicle or bridge node is present;
 - the local `emergency_yield` process was started with `--params-file .../sim_ev_classifier.yaml`;
-- its status reports the classifier and Move Over enabled (Move Over is on only in the sim profile).
+- its status reports the classifier and Move Over enabled.
 
-The panel itself only subscribes; it publishes nothing. Every action runs a MANUAL_RUN.md
-command verbatim (`commands.py`). At start the panel checks that each command still appears in
-MANUAL_RUN.md and logs any mismatch.
+## Start sequence
+1. Backend: `/home/gazi/ev_classifier_work/panel/run_backend.sh`
+2. Sim: the T1 command of MANUAL_RUN.md. Its rviz config shows the panel. Alternatively, use
+   Start Sim in the PyQt client.
+3. In the panel: Start Yield+Supervisor, Start Generator, then the scenarios.
 
-## Files
-- `commands.py`: the commands and scenario table.
-- `ros_monitor.py`: subscriptions, graph checks, the lock.
-- `checks.py`: automatic PASS/FAIL against the fail criteria. Criteria the panel cannot judge
-  from topics are marked "check manually".
-- `ev_test_panel.py`: the UI and the scenario runner.
-
-Logs go to `~/.cache/ev_test_panel/panel.log`. T1–T3 open gnome-terminal windows; Shutdown all
-closes them.
-
-## Test hook
-`run_panel.sh --script start,a,f1,shutdown --shots DIR` clicks those buttons in order, takes
-screenshots, then exits. In script mode, leftovers are reported but not killed.
+Logs: `~/.cache/ev_test_panel/runner.log`. Tests: `colcon test --packages-select ev_test_tools`.

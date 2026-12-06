@@ -1,0 +1,5 @@
+<library path="ev_test_panel_rviz">
+  <class name="ev_test_panel_rviz/EvTestPanel" type="ev_test_panel_rviz::EvTestPanel" base_class_type="rviz_common::Panel">
+    <description>SIM ONLY test panel: buttons and indicators of the ev_test_runner backend.</description>
+  </class>
+</library>

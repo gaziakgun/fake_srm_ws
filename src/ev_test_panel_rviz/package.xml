@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ev_test_panel_rviz</name>
+  <version>0.1.0</version>
+  <description>SIM ONLY: thin RViz2 panel for the ev_test_runner backend (MANUAL_RUN.md scenarios).</description>
+  <maintainer email="todo@todo.com">Gazi</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>rviz_common</depend>
+  <depend>pluginlib</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>qtbase5-dev</depend>
+  <exec_depend>ev_test_tools</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+    <rviz_common plugin="${prefix}/plugins_description.xml"/>
+  </export>
+</package>

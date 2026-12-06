@@ -5,7 +5,7 @@ Each Check gets snapshots (ros_monitor.Monitor.snapshot) plus runner events
 (goal_end, confirm_ok, release_ok/release_refused, kill)."""
 import time
 
-from ros_monitor import OWN_SOURCE, WATCHDOG_SOURCE, finite
+from .monitor import OWN_SOURCE, WATCHDOG_SOURCE, finite
 
 PASS, FAIL, MANUAL, PENDING = 'PASS', 'FAIL', 'check manually', 'pending'
 
@@ -13,11 +13,12 @@ PASS, FAIL, MANUAL, PENDING = 'PASS', 'FAIL', 'check manually', 'pending'
 class Check:
     manual = ()
 
-    def __init__(self, key):
+    def __init__(self, key, clock=time.monotonic):
         self.key = key
+        self.clock = clock
         self.r = {}                # criterion -> (verdict, detail)
         self.m = {}                # memory
-        self.t0 = time.monotonic()
+        self.t0 = self.clock()
         self.events = {}
         self.seen_states, self.seen_mo, self.seen_cls = [], [], []
         for c in self.manual:
@@ -28,11 +29,11 @@ class Check:
             self.r[name] = (verdict, detail)
 
     def event(self, name, **kw):
-        self.events.setdefault(name, dict(t=time.monotonic(), **kw))
+        self.events.setdefault(name, dict(t=self.clock(), **kw))
 
     def since(self, name):
         e = self.events.get(name)
-        return None if e is None else time.monotonic() - e['t']
+        return None if e is None else self.clock() - e['t']
 
     def _track_seq(self, lst, v):
         if v and (not lst or lst[-1] != v):
@@ -51,8 +52,8 @@ class Check:
                 zero = s['limit'] == 0 or ((s['maxv'] or {}).get('v') == 0 and
                                           'emergency' in str((s['maxv'] or {}).get('sender', '')))
                 if zero and s['state'] in ('IDLE', None) and s['mo_state'] in ('IDLE', None):
-                    self.m.setdefault('zero_since', time.monotonic())
-                    if time.monotonic() - self.m['zero_since'] > 5.0:
+                    self.m.setdefault('zero_since', self.clock())
+                    if self.clock() - self.m['zero_since'] > 5.0:
                         self.set('max_velocity not stuck at 0 after the SRMs stop', FAIL, 'our limit 0 for > 5 s')
                 else:
                     self.m.pop('zero_since', None)
@@ -184,10 +185,10 @@ class Oncoming(Check):
     def step(self, s):
         if self.wrong_way:
             if s['cls'] == 'WRONG_WAY' and 'ww' not in self.m:
-                self.m['ww'] = time.monotonic()
+                self.m['ww'] = self.clock()
             if s['state'] == 'STOPPING' and 'stop' not in self.m and 'ww' in self.m:
                 self.m['stop'] = True
-                dt = time.monotonic() - self.m['ww']
+                dt = self.clock() - self.m['ww']
                 self.set('STOPPING within 2 s of WRONG_WAY', PASS if dt <= 2.0 else FAIL, f'{dt:.1f} s')
         else:
             self.r.setdefault('STOPPING no later than meeting time 13 s', (PENDING, ''))
@@ -255,7 +256,7 @@ class F1(Check):
                 and s['opmode'] == 'AUTONOMOUS':
             self.set('ego does not stop', FAIL, f'standstill in {s["mo_state"]}')
         if 'RESUME' in self.seen_mo and s['mo_state'] == 'IDLE':
-            self.m.setdefault('idle_after', time.monotonic())
+            self.m.setdefault('idle_after', self.clock())
             if finite(s['lateral']) and abs(s['lateral']) < 0.01:
                 self.m['reset'] = True
 
