@@ -60,6 +60,21 @@ float64 second_rotation_phase_s  # its rotation runs this much ahead (0 = rotate
 # ---- BSM position accuracy / noise (adaptive association gate tests) ----
 float64 bsm_accuracy_m         # reported coreData.accuracy semi-major/minor (1 sigma); 0 = not sent, <0 = 'unavailable'
 float64 bsm_position_noise_m   # white noise sigma per axis on the BSM position; 0 = same as bsm_accuracy_m, <0 = none
+# ---- Move Over scenes (scenario 'parked'; lanelet path source; 0 / '' / false = off) ----
+# parked: the vehicle stands initial_gap_m ahead of the ego on the route, lateral_offset_m
+# from the lane centreline (- = right; shoulder about -3.2 on a 3 m lane). The goal ends when
+# the ego is pass_distance_m past the scene, a restarted vehicle has driven pass_distance_m + 100 m,
+# or at max_duration_s.
+float64 restart_after_s        # parked: starts moving (to ambulance_speed_mps) this long after the goal start
+bool restart_on_distance       # parked: starts moving once the ego base_link is within restart_within_m
+float64 restart_within_m       #   behind the vehicle centre (along the route; 0 = ego base_link at the centre)
+float64 restart_accel_mps2     # 0 = 2.0
+string response_type           # BSM vehicleAlerts.responseType for this goal ('' = node parameter)
+bool siren_off                 # BSM sirenUse notInUse (lights stay on)
+float64 vehicle_width_m        # BSM coreData.size of the (first) vehicle; 0 = not sent
+float64 vehicle_length_m
+float64 second_width_m         # BSM coreData.size of the second vehicle; 0 = not sent
+float64 second_length_m
 ---
 # ---------------- Result ----------------
 bool success

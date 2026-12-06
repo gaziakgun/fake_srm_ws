@@ -8,7 +8,10 @@ Scenarios (goal field ``scenario``):
 - oncoming: starts ``initial_gap_m`` ahead and drives backwards along the path,
   i.e. toward the ego (lateral_offset_m > 0: opposite lane; 0: wrong-way in the
   ego's lane);
-- path: drives along an explicit lanelet sequence.
+- path: drives along an explicit lanelet sequence;
+- parked: stands ``initial_gap_m`` ahead of the ego (Move Over scenes); optionally
+  starts moving after ``restart_after_s`` or when the ego comes within
+  ``restart_within_m`` (``start``), accelerating at ``restart_accel_mps2``.
 
 The network model delays each SRM by a sampled latency (normal, truncated at 0),
 drops a fraction, and stamps the source time with wall-clock UTC + clock skew at
@@ -21,15 +24,31 @@ import random
 
 
 class Motion:
-    def __init__(self, scenario, start_s, speed, stop_at_s=0., stop_duration_s=0.):
+    def __init__(self, scenario, start_s, speed, stop_at_s=0., stop_duration_s=0., restart_after_s=0.,
+                 restart_accel_mps2=0.):
         self.scenario = scenario or 'behind'
         self.s = start_s
+        self.s0 = start_s
         self.speed = speed
         self.direction = -1. if self.scenario == 'oncoming' else 1.
         self.stop_at, self.stop_for = stop_at_s, stop_duration_s
         self.t = 0.
+        self.restart_after = restart_after_s
+        self.accel = restart_accel_mps2 or 2.
+        self.started = None        # parked: time it started moving
+
+    def start(self):
+        """parked: start moving now (idempotent)."""
+        if self.started is None:
+            self.started = self.t
 
     def current_speed(self):
+        if self.scenario == 'parked':
+            if self.started is None and self.restart_after > 0 and self.t >= self.restart_after:
+                self.started = self.restart_after
+            if self.started is None:
+                return 0.
+            return min(self.speed, self.accel*(self.t-self.started))
         if self.scenario == 'ahead' and self.stop_at > 0 and self.stop_at <= self.t < self.stop_at+self.stop_for:
             return 0.
         return self.speed

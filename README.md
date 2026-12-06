@@ -6,7 +6,7 @@ and/or BSMs (`/v2x/bsm`). Not for the vehicle software itself; on the vehicle it
 the test laptop (VEHICLE_TEST_PLAN.md).
 
 - `src/fake_srm_interfaces`: action `SimulateEmergencyApproach` (scenarios behind / ahead /
-  oncoming / parallel / path, network model, output format, BSM id rotation and drop);
+  oncoming / parallel / path / parked, network model, output format, BSM id rotation and drop);
 - `src/fake_srm_generator`: the action server, SRM/BSM builders, tests. Details in its README.
 
 ```bash

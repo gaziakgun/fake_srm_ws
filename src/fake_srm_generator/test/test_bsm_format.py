@@ -69,3 +69,15 @@ def test_perturbed_id_rotation_and_drop():
     assert perturbed_id(4294967295, 6., 6.) == 999
     assert check_perturbation(0., 0., 0.) == []
     assert len(check_perturbation(-1., float('nan'), -2.)) == 3
+
+
+def test_bsm_size_field_and_stationary_response_round_trip():
+    b = bsm_builder.build_bsm(lat=35., lon=-85., source_utc=UTC, speed_mps=0., heading_deg=90., width_m=2.4,
+                              length_m=7., response_type='stationary', siren_active=False)
+    assert b['value'][1]['coreData']['size'] == {'width': 240, 'length': 700}
+    assert 'size' not in bsm_builder.build_bsm(lat=35., lon=-85., source_utc=UTC)['value'][1]['coreData']
+    assert bsm_builder.size_codes(2.5, None) == {'width': 250, 'length': 0}
+    adapter = pytest.importorskip('cuip_v2x_emergency_yield.bsm_adapter')
+    obs = adapter.read_bsm(srm_builder.to_json(b), UTC+.05)
+    assert (obs.vehicle_width_m, obs.vehicle_length_m) == (2.4, 7.) and obs.response_type == 'stationary'
+    assert adapter.emergency_active(obs)[0]           # lights on, siren off, stationary: active

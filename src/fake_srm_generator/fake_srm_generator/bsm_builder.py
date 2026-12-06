@@ -72,10 +72,20 @@ def accuracy_codes(accuracy_m):
     return {'semiMajor': code, 'semiMinor': code, 'orientation': 0}
 
 
+def size_codes(width_m, length_m):
+    """J2735 VehicleSize (cm; 0 = unavailable) or None when neither is given (> 0)."""
+    if not width_m and not length_m:
+        return None
+    w = 0 if not width_m else max(1, min(1023, int(round(width_m*100))))
+    ln = 0 if not length_m else max(1, min(4095, int(round(length_m*100))))
+    return {'width': w, 'length': ln}
+
+
 def build_bsm(*, lat, lon, station_id=19, source_utc=None, msg_count=0, heading_deg=None, speed_mps=None,
               elevation_m=None, lightbar_active=True, siren_active=True, response_type='emergency',
-              accuracy_m=None):
+              accuracy_m=None, width_m=None, length_m=None):
     """``heading_deg``/``speed_mps`` None -> the J2735 'unavailable' codes.
+    ``width_m``/``length_m``: coreData.size (None / 0: not sent; one alone: the other 0).
     ``accuracy_m``: None -> no coreData.accuracy; <= 0 -> the 'unavailable' codes; else
     semiMajor = semiMinor = accuracy (0.05 m units, 254 = >= 12.7 m), orientation 0."""
     lat, lon = float(lat), float(lon)
@@ -95,6 +105,9 @@ def build_bsm(*, lat, lon, station_id=19, source_utc=None, msg_count=0, heading_
     }
     if accuracy_m is not None:
         core['accuracy'] = accuracy_codes(accuracy_m)
+    size = size_codes(width_m, length_m)
+    if size is not None:
+        core['size'] = size
     alerts = {'sspRights': 0, 'sirenUse': 'inUse' if siren_active else 'notInUse',
               'lightsUse': 'inUse' if lightbar_active else 'notInUse', 'multi': 'unavailable',
               'responseType': response_type}

@@ -88,3 +88,37 @@ def test_sequence_cuts_unconnected_lanelets():
     lines = {1: [(-100., 0.), (100., 0.)], 2: [(0., 5.), (0., 100.)]}
     pts = sequence_centerline([1, 2], lines.get)
     assert pts[0] == (-100., 0.) and (0., 0.) in pts and (100., 0.) not in pts and pts[-1] == (0., 100.)
+
+
+def test_motion_parked_stands_then_restarts_by_time_or_on_demand():
+    m = Motion('parked', 300., 10., restart_after_s=2., restart_accel_mps2=2.)
+    for _ in range(19):
+        s, v = m.step(.1)
+    assert v == 0. and s == 300.
+    for _ in range(11):
+        s, v = m.step(.1)
+    assert 0. < v <= 2.1 and s > 300.
+    for _ in range(100):
+        s, v = m.step(.1)
+    assert v == 10.
+    d = Motion('parked', 300., 8.)
+    for _ in range(50):
+        s, v = d.step(.1)
+    assert v == 0. and d.started is None
+    d.start()
+    d.start()                                    # idempotent
+    for _ in range(10):
+        s, v = d.step(.1)
+    assert v == pytest.approx(2., abs=.21) and s > 300.
+
+
+def test_goal_checks_for_parked_scenes():
+    assert check_goal(goal(scenario='parked', pass_distance_m=30., lateral_offset_m=-3.2, response_type='stationary',
+                           vehicle_width_m=2.4, vehicle_length_m=7., restart_on_distance=True,
+                           restart_within_m=0.), 150., 20.) == []
+    assert check_goal(goal(scenario='parked'), 150., 20., 'breadcrumb')
+    assert check_goal(goal(scenario='parked', response_type='ambulance'), 150., 20.)
+    assert check_goal(goal(scenario='parked', vehicle_width_m=11.), 150., 20.)
+    assert check_goal(goal(scenario='parked', restart_after_s=-1.), 150., 20.)
+    assert check_goal(goal(scenario='ahead', restart_after_s=5.), 150., 20.)
+    assert check_goal(goal(scenario='parked', second_length_m=float('nan')), 150., 20.)

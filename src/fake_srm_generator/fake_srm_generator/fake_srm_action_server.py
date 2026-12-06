@@ -271,7 +271,7 @@ class FakeSrmActionServer(Node):
                 route_path = PolylinePath(pts)
                 ego_path_s = route_path.project(x, y)
                 path = route_path
-                if scenario in ('ahead', 'oncoming'):
+                if scenario in ('ahead', 'oncoming', 'parked'):
                     amb_s = ego_path_s + g.initial_gap_m
                 elif scenario == 'path':
                     seq = [int(v) for v in g.path_lanelets.replace(' ', '').split(',') if v]
@@ -300,7 +300,13 @@ class FakeSrmActionServer(Node):
                 self.get_logger().error(result.message)
                 return result
 
-        motion = Motion(scenario, amb_s, g.ambulance_speed_mps, g.stop_at_s, g.stop_duration_s)
+        motion = Motion(scenario, amb_s, g.ambulance_speed_mps, g.stop_at_s, g.stop_duration_s,
+                        g.restart_after_s, g.restart_accel_mps2)
+        response_type = g.response_type or self.response_type
+        siren = self.siren_active and not g.siren_off
+        sizes = {station_id: (g.vehicle_width_m, g.vehicle_length_m)}
+        if station2 is not None:
+            sizes[station2] = (g.second_width_m, g.second_length_m)
         fmt = g.output_format or self.output_format
         send_srm, send_bsm = fmt in ('srm', 'both'), fmt in ('bsm', 'both')
         net = Network(g.latency_mean_s, g.latency_jitter_s, g.drop_rate, g.random_seed)
@@ -337,7 +343,10 @@ class FakeSrmActionServer(Node):
                if send_srm and (g.srm_position_offset_m or g.srm_position_drift_mps) else '')
             + (f', second vehicle {station2}: {g.second_longitudinal_m:g} m behind, {g.second_lateral_m:g} m left, '
                f'rotate={g.second_rotate_ids} phase={g.second_rotation_phase_s:g} s' if station2 is not None else '')
-            + (', srm_optional_fields' if srm_full and send_srm else ''))
+            + (', srm_optional_fields' if srm_full and send_srm else '')
+            + (f', parked: responseType={response_type} siren={siren} size={sizes} restart_after={g.restart_after_s:g} s '
+               f'restart_on_distance={g.restart_on_distance} within={g.restart_within_m:g} m' if scenario == 'parked'
+               else ''))
 
         def finish(success, text, state):
             result.success = success
@@ -361,7 +370,7 @@ class FakeSrmActionServer(Node):
                     return finish(False, 'canceled - stopped publishing', 'canceled')
                 now = time.monotonic()
                 if now - t0 > g.max_duration_s:
-                    return finish(True if scenario in ('ahead', 'path') else passed,
+                    return finish(True if scenario in ('ahead', 'path', 'parked') else passed,
                                   'max_duration reached', 'succeed')
                 due_srm, due_bsm = now >= next_gen, now >= next_bsm
                 if due_srm or due_bsm:
@@ -380,6 +389,12 @@ class FakeSrmActionServer(Node):
                         stale = now - ego[5] > self.odom_timeout_s
                         if not stale:
                             ego_x, ego_y, ego_z, ego_yaw, ego_v, _ = ego
+                            if path is not None and scenario == 'parked' and g.restart_on_distance and \
+                                    motion.started is None and \
+                                    amb_s - route_path.project(ego_x, ego_y, ego_path_s) <= g.restart_within_m:
+                                motion.start()
+                                self.get_logger().info(f'Parked vehicle starts moving (ego within '
+                                                       f'{g.restart_within_m:g} m)')
                             amb_s, amb_v = motion.step(now - last)
                             if path is not None:
                                 ego_path_s = route_path.project(ego_x, ego_y, ego_path_s)
@@ -411,6 +426,9 @@ class FakeSrmActionServer(Node):
                     if scenario in ('behind', 'parallel') and not passed and gap < 0.0:
                         passed = True
                         self.get_logger().info('Ambulance passed the ego vehicle')
+                    if scenario == 'parked' and not passed and gap > 0.0:
+                        passed = True
+                        self.get_logger().info('Ego passed the parked vehicle')
                     if scenario == 'oncoming' and not passed and gap > 0.0:
                         passed = True
                         self.get_logger().info('Oncoming ambulance passed the ego vehicle')
@@ -451,8 +469,10 @@ class FakeSrmActionServer(Node):
                                 lat=blat, lon=blon, station_id=vbsm_id, source_utc=time.time() + g.clock_skew_s,
                                 accuracy_m=perturbations.bsm_accuracy(g.bsm_accuracy_m),
                                 msg_count=bseq, heading_deg=rh, speed_mps=rv, elevation_m=ego_z,
-                                lightbar_active=self.lightbar_active, siren_active=self.siren_active,
-                                response_type=self.response_type)
+                                lightbar_active=self.lightbar_active, siren_active=siren,
+                                response_type=response_type,
+                                width_m=sizes.get(vid, (0., 0.))[0] or None,
+                                length_m=sizes.get(vid, (0., 0.))[1] or None)
                             bnet.submit(now, srm_builder.to_msg(bsm))
                     if due_srm:
                         seq += 1
@@ -460,7 +480,9 @@ class FakeSrmActionServer(Node):
                         bseq += 1
                     lat, lon = proj.inverse(ax, ay)
                     heading = enu_yaw_to_j2735_heading_deg(ayaw)
-                    self._publish_marker(ax, ay, ego_z, ayaw)
+                    self._publish_marker(ax, ay, ego_z, ayaw, g.vehicle_width_m, g.vehicle_length_m)
+                    if station2 is not None and scenario == 'parked':
+                        self._publish_marker(bx, by, ego_z, byaw, g.second_width_m, g.second_length_m, 1)
                     closing = (g.ambulance_speed_mps - ego_v if scenario != 'oncoming'
                                else g.ambulance_speed_mps + ego_v)
                     fb = SimulateEmergencyApproach.Feedback()
@@ -484,6 +506,12 @@ class FakeSrmActionServer(Node):
                                                                    else 0.)) >= g.pass_distance_m:
                         return finish(True, f'oncoming ambulance is {g.pass_distance_m:g} m behind',
                                       'succeed')
+                    if scenario == 'parked':
+                        last_s = gap if station2 is None else min(gap, gap + g.second_longitudinal_m)
+                        if last_s >= g.pass_distance_m:
+                            return finish(True, f'ego is {g.pass_distance_m:g} m past the scene', 'succeed')
+                        if motion.started is not None and amb_s - motion.s0 >= g.pass_distance_m + 100.:
+                            return finish(True, f'restarted vehicle drove {g.pass_distance_m + 100.:g} m', 'succeed')
                     if scenario == 'path' and amb_s >= path.length + g.pass_distance_m:
                         # Beyond its last lanelet the path continues straight for pass_distance_m.
                         return finish(True, 'ambulance reached the end of its path', 'succeed')
@@ -503,24 +531,25 @@ class FakeSrmActionServer(Node):
         return finish(False, 'shutdown', 'abort')
 
     # --------------------------------------------------------------- marker
-    def _publish_marker(self, x, y, z, yaw):
+    def _publish_marker(self, x, y, z, yaw, width=0., length=0., marker_id=0):
         m = Marker()
         m.header.frame_id = self.map_frame
         m.header.stamp = self.get_clock().now().to_msg()
-        m.ns, m.id = 'fake_ambulance', 0
+        m.ns, m.id = 'fake_ambulance', marker_id
         m.type, m.action = Marker.CUBE, Marker.ADD
         m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, z + 1.2
         m.pose.orientation.z = math.sin(yaw / 2.0)
         m.pose.orientation.w = math.cos(yaw / 2.0)
-        m.scale.x, m.scale.y, m.scale.z = 6.5, 2.4, 2.6
+        m.scale.x, m.scale.y, m.scale.z = length or 6.5, width or 2.4, 2.6
         m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.1, 0.1, 0.8
         self._marker_pub.publish(m)
 
     def _delete_marker(self):
-        m = Marker()
-        m.header.frame_id = self.map_frame
-        m.ns, m.id, m.action = 'fake_ambulance', 0, Marker.DELETE
-        self._marker_pub.publish(m)
+        for marker_id in (0, 1):
+            m = Marker()
+            m.header.frame_id = self.map_frame
+            m.ns, m.id, m.action = 'fake_ambulance', marker_id, Marker.DELETE
+            self._marker_pub.publish(m)
 
 
 def main(args=None):

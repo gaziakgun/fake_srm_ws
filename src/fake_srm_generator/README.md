@@ -34,7 +34,8 @@ The SRM is `std_msgs/String` JSON on `/v2x/srm`, published BEST_EFFORT with dept
 10 Hz) built by `bsm_builder.py`: coreData `id` = the station id (8 hex digits), `secMark`,
 `lat`/`long`/`elev`, measured `speed`/`heading`, plus partII SpecialVehicleExtensions
 vehicleAlerts (`lightbar_active`, `siren_active`, `response_type` parameters). The yield node
-counts a BSM only with responseType emergency and the lights or the siren in use.
+counts a BSM only with responseType emergency or stationary and the lights or the siren in
+use. `coreData.size` is sent when the goal sets a vehicle size (see Move Over scenes).
 
 Goal fields for the classifier input tests (0 = off):
 - `bsm_id_rotation_s`: the BSM TemporaryID becomes `station_id + 1000*k` every this many
@@ -61,6 +62,23 @@ Conflict / consistency perturbations (`perturbations.py`; goal fields, 0 / false
   orientation 0); 0 = not sent, < 0 = the "unavailable" codes. `bsm_position_noise_m`: white
   Gaussian noise sigma per axis on the BSM position (SRM unchanged); 0 = the same as
   `bsm_accuracy_m` (matching), < 0 = none. Seeded by `random_seed` (+2).
+
+Move Over scenes (scenario `parked`, `ambulance_path_source: lanelet`; goal fields, 0 / '' /
+false = off):
+- `scenario: parked`: the vehicle stands `initial_gap_m` ahead of the ego along the route,
+  `lateral_offset_m` from the lane centreline (- = right: about -3.2 m is on the shoulder or
+  past the curb of a 3 m lane, -2.4 m partly blocks the lane, 0 is mid-lane). It is exempt
+  from the `pass_distance_m` start check;
+- `restart_after_s`, or `restart_on_distance` + `restart_within_m`: it starts moving (to
+  `ambulance_speed_mps` at `restart_accel_mps2`, 0 = 2.0) this long after the goal start, or
+  once the ego base_link is within `restart_within_m` behind its centre (red-light release,
+  restart during the approach / alongside);
+- `response_type` (BSM responseType for this goal, '' = the node parameter, e.g.
+  `stationary`) and `siren_off` (lights on, siren notInUse);
+- `vehicle_width_m` / `vehicle_length_m` and `second_width_m` / `second_length_m`: BSM
+  `coreData.size` (cm) of each vehicle; 0 = not sent. The RViz markers use these sizes;
+- the goal ends when the ego is `pass_distance_m` past the scene, when a restarted vehicle has
+  driven `pass_distance_m` + 100 m, or at `max_duration_s`.
 
 `srm_optional_fields: true` adds the J2735 optional SRM fields (timeStamp/second/sequenceNumber,
 requestor.position with heading and speed).
