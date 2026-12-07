@@ -1,0 +1,460 @@
+"""Two DDS contexts: subscription-only live ingress and a closed shadow-domain server."""
+import argparse
+from dataclasses import asdict
+import json
+import math
+import os
+import signal
+import threading
+import time
+
+import rclpy
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.context import Context
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from rosidl_runtime_py.convert import message_to_ordereddict
+from nav_msgs.msg import Odometry
+from autoware_map_msgs.msg import LaneletMapBin, MapProjectorInfo
+from autoware_planning_msgs.msg import LaneletRoute
+from autoware_adapi_v1_msgs.msg import OperationModeState
+from autoware_internal_planning_msgs.msg import VelocityLimit, PlanningFactorArray
+from tier4_planning_msgs.msg import LateralOffset
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+from visualization_msgs.msg import Marker, MarkerArray
+from geometry_msgs.msg import Point
+from fake_srm_interfaces.action import SimulateEmergencyApproach
+from fake_srm_generator.projection import TmercProjection
+from . import policy as P
+from .model import ACTIVE, Config, Ego, Engine, World, diagnostic_json
+from .shadow import ShadowAlgorithm
+
+LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                    durability=DurabilityPolicy.TRANSIENT_LOCAL)
+BEST_EFFORT = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+
+
+class Ingress(Node):
+    """No service clients/servers or publishers survive initialization on the live domain."""
+    def __init__(self, context):
+        self._booting = True
+        super().__init__('vehicle_test_live_reader', context=context, enable_rosout=False,
+                         start_parameter_services=False, use_global_arguments=False)
+        self._booting = False
+        # rclpy unconditionally creates a parameter-event publisher. Remove it.
+        if self._parameter_event_publisher:
+            self.destroy_publisher(self._parameter_event_publisher)
+            self._parameter_event_publisher = None
+        self.lock = threading.RLock()
+        self.ego, self.world, self.map_msg, self.route_msg, self.projector = None, None, None, None, None
+        self.graph, self.version, self.error = None, 0, ''
+        self.observed, self.receipts = {}, {}
+        self.create_subscription(Odometry, P.LIVE['odom'], self.on_odom, BEST_EFFORT)
+        self.create_subscription(LaneletRoute, P.LIVE['route'], self.on_route, LATCHED)
+        self.create_subscription(LaneletMapBin, P.LIVE['map'], self.on_map, LATCHED)
+        self.create_subscription(MapProjectorInfo, P.LIVE['projector'], self.on_projector, LATCHED)
+        for key, kind, qos in [('operation_mode', OperationModeState, LATCHED),
+                ('algorithm', String, 10), ('heartbeat', String, 10), ('watchdog', String, LATCHED),
+                ('velocity_limit', VelocityLimit, LATCHED), ('lateral_offset', LateralOffset, 10),
+                ('planning_factors', PlanningFactorArray, 10)]:
+            self.create_subscription(kind, P.LIVE[key], lambda msg, k=key: self.on_monitor(k, msg), qos)
+
+    def create_publisher(self, kind, topic, *args, **kwargs):
+        if self._booting and topic == '/parameter_events':
+            return super().create_publisher(kind, topic, *args, **kwargs)
+        raise PermissionError('Live ingress is subscription-only: publishers are prohibited')
+
+    def create_client(self, *_args, **_kwargs):
+        raise PermissionError('Live ingress cannot call services')
+
+    def create_service(self, *_args, **_kwargs):
+        raise PermissionError('Live ingress cannot expose services')
+
+    def create_subscription(self, kind, topic, *args, **kwargs):
+        if topic not in P.LIVE.values():
+            raise PermissionError('Live subscription is not on the fixed read-only allowlist')
+        return super().create_subscription(kind, topic, *args, **kwargs)
+
+    def on_monitor(self, key, msg):
+        with self.lock:
+            try:
+                self.observed[key] = json.loads(msg.data) if isinstance(msg, String) else message_to_ordereddict(msg)
+            except (ValueError, TypeError):
+                self.observed[key] = {'error': 'Malformed live status'}
+            self.receipts[key] = time.monotonic()
+
+    def on_odom(self, msg):
+        q, p, v = msg.pose.pose.orientation, msg.pose.pose.position, msg.twist.twist.linear
+        norm = q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w
+        now = time.monotonic()
+        with self.lock:
+            if not math.isfinite(norm) or abs(norm-1.) > .01:
+                self.ego = None
+                return
+            yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec/1e9
+            self.ego = Ego(p.x, p.y, p.z, yaw, math.hypot(v.x, v.y), now,
+                           msg.header.frame_id, time.time()-stamp)
+
+    def rebuild_world(self):
+        self.version += 1
+        if self.world:
+            self.world.version = self.version  # invalidate every in-progress scenario
+        if self.graph and self.route_msg and self.projector:
+            ids = [s.preferred_primitive.id for s in self.route_msg.segments]
+            self.world = World(self.graph, ids, self.projector)
+            self.world.version = self.version
+        else:
+            self.world = None
+
+    def on_route(self, msg):
+        with self.lock:
+            if self.route_msg is not None and msg == self.route_msg:
+                return
+            self.route_msg = msg if msg.header.frame_id == 'map' else None
+            self.rebuild_world()
+
+    def on_projector(self, msg):
+        with self.lock:
+            try:
+                candidate = TmercProjection.from_msg(msg)
+                if self.projector and candidate.describe() == self.projector.describe():
+                    return
+                self.projector, self.error = candidate, ''
+            except Exception as exc:
+                self.projector, self.error = None, str(exc)
+            self.rebuild_world()
+
+    def on_map(self, msg):
+        with self.lock:
+            if self.map_msg is not None and msg == self.map_msg:
+                return
+            self.map_msg = msg
+            self.graph = None
+            try:
+                if msg.header.frame_id != 'map':
+                    raise ValueError('Vector map must use map frame')
+                import lanelet2
+                from autoware_lanelet2_extension_python.utility import utilities
+                from cuip_v2x_emergency_yield.route_geometry import from_lanelet2
+                llmap = utilities.fromBinMsg(msg)
+                rules = lanelet2.traffic_rules.create(lanelet2.traffic_rules.Locations.Germany,
+                                                      lanelet2.traffic_rules.Participants.Vehicle)
+                graph = lanelet2.routing.RoutingGraph(llmap, rules)
+                self.graph = from_lanelet2(llmap, graph)
+                self.error = ''
+            except Exception as exc:
+                self.error = f'Live map conversion failed: {exc}'
+            self.rebuild_world()
+
+    def snapshot(self):
+        with self.lock:
+            return self.ego, self.world, dict(self.observed), dict(self.receipts), self.error
+
+
+class Backend(Node):
+    def __init__(self, context, ingress, log_root=None):
+        super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
+                         start_parameter_services=False, use_global_arguments=False)
+        self.ingress = ingress
+        self.lock = threading.RLock()
+        self.cb = ReentrantCallbackGroup()
+        self.engine = Engine(self.publish_sample, self.clear_markers, log_root=log_root)
+        self.srm = self.create_publisher(String, P.SRM, 10)
+        self.bsm = self.create_publisher(String, P.BSM, 10)
+        self.markers = self.create_publisher(MarkerArray, P.MARKERS, LATCHED)
+        self.status_pub = self.create_publisher(String, P.STATUS, LATCHED)
+        self.create_subscription(String, P.LEASE, self.on_lease, 10, callback_group=self.cb)
+        self.create_service(Trigger, P.CLEAR, self.on_clear, callback_group=self.cb)
+        self.server = ActionServer(self, SimulateEmergencyApproach, P.ACTION,
+            goal_callback=self.goal, cancel_callback=lambda _: CancelResponse.ACCEPT,
+            execute_callback=self.execute, callback_group=self.cb)
+        self.create_timer(.2, self.status, callback_group=self.cb)
+        self.graph_ok_time = -math.inf
+        self.shutting_down = False
+        self.prepared = None
+        self.shadow_algorithm = None
+
+    def create_publisher(self, kind, topic, *args, **kwargs):
+        if topic not in ('/parameter_events', P.SRM, P.BSM, P.MARKERS, P.STATUS):
+            raise PermissionError('Shadow backend publisher is outside fixed allowlist')
+        return super().create_publisher(kind, topic, *args, **kwargs)
+
+    def create_client(self, *_args, **_kwargs):
+        raise PermissionError('Vehicle backend has no service clients, resume or stop-release path')
+
+    def create_service(self, kind, name, *args, **kwargs):
+        if name != P.CLEAR:
+            raise PermissionError('Only test visualization clearing is allowed')
+        return super().create_service(kind, name, *args, **kwargs)
+
+    def verify_isolation(self):
+        error = P.graph_error([n for n, _ in self.get_node_names_and_namespaces()],
+                              [n for n, _ in self.get_topic_names_and_types()])
+        # RViz's generated TF listener is allowed only as a reader, never as a bridge.
+        for topic, _ in self.get_topic_names_and_types():
+            for info in self.get_publishers_info_by_topic(topic):
+                if info.node_name.startswith('transform_listener_impl_') and topic != '/parameter_events':
+                    error = 'RViz TF helper unexpectedly publishes data'
+        # Verify the actual live node endpoint inventory, not just intended topic strings.
+        if list(self.ingress.publishers) or list(self.ingress.clients) or list(self.ingress.services):
+            error = 'Live ingress unexpectedly has an outbound endpoint'
+        if self.context.get_domain_id() == self.ingress.context.get_domain_id():
+            error = 'Live/shadow contexts share a DDS domain'
+        self.engine.isolation_error = error
+        self.graph_ok_time = time.monotonic()
+        return error
+
+    def on_lease(self, msg):
+        try:
+            station = int(msg.data)
+            if not 4026531840 <= station <= 4294967295:
+                return
+        except ValueError:
+            return
+        with self.lock:
+            self.engine.lease(station, time.monotonic())
+
+    def config(self, g):
+        if g.path_lanelets and not g.path_lanelets.isdecimal():
+            raise ValueError('Select one target lanelet ID')
+        # Interface fields irrelevant to this dedicated server are not executable commands.
+        for name in ('cancel_after_s', 'srm_cancel_after_s', 'stop_at_s', 'stop_duration_s',
+                     'latency_mean_s', 'latency_jitter_s', 'drop_rate', 'clock_skew_s',
+                     'bsm_id_rotation_s', 'bsm_drop_start_s', 'bsm_drop_duration_s',
+                     'srm_position_offset_m', 'srm_position_drift_mps', 'srm_offset_start_s',
+                     'srm_offset_end_s', 'srm_offset_max_m', 'bsm_speed_bias_mps', 'bsm_heading_bias_deg',
+                     'restart_after_s', 'restart_on_distance', 'restart_within_m', 'restart_accel_mps2',
+                     'second_vehicle', 'conflict_eta_s', 'bsm_position_noise_m'):
+            if getattr(g, name):
+                raise ValueError(f'{name} is not supported by the shadow vehicle server')
+        return Config(scenario=g.scenario, gap_m=g.initial_gap_m, speed_mps=g.ambulance_speed_mps,
+            lateral_m=g.lateral_offset_m, rate_hz=g.publish_rate_hz, duration_s=g.max_duration_s,
+            pass_m=g.pass_distance_m, accuracy_m=g.bsm_accuracy_m, response_type=g.response_type,
+            siren=not g.siren_off, output_format=g.output_format, target_lanelet=g.path_lanelets,
+            station_id=g.requestor_id)
+
+    def goal(self, request):
+        with self.lock:
+            if self.engine.state in ACTIVE:
+                return GoalResponse.REJECT
+            try:
+                self.verify_isolation()
+                ego, world, _, _, _ = self.ingress.snapshot()
+                self.prepared = self.engine.prepare(self.config(request), world, ego, time.monotonic())
+                self.shadow_algorithm = ShadowAlgorithm()
+                self.engine.evaluate = self.evaluate_shadow
+                return GoalResponse.ACCEPT
+            except Exception as exc:
+                self.engine.finish(str(exc), error=True)
+                self.engine.transition('ERROR', str(exc))
+                return GoalResponse.REJECT
+
+    def execute(self, handle):
+        try:
+            while self.context.ok() and not self.shutting_down:
+                with self.lock:
+                    if handle.is_cancel_requested:
+                        self.engine.finish('Operator canceled synthetic observations', canceled=True)
+                    ego, world, observed, receipts, error = self.ingress.snapshot()
+                    if world is None or world is not self.engine.world:
+                        self.engine.finish('Required map/route/projector is no longer available', error=True)
+                    if time.monotonic()-self.graph_ok_time > .5:
+                        self.verify_isolation()
+                    sample = self.engine.tick(ego, time.monotonic(), time.time())
+                    if self.engine.state not in ACTIVE:
+                        break
+                    if sample:
+                        f = SimulateEmergencyApproach.Feedback()
+                        f.gap_m, f.distance_m = -sample['relative_longitudinal_m'], sample['distance_m']
+                        f.ambulance_speed_mps, f.ego_speed_mps = sample['speed_mps'], ego.speed
+                        f.time_to_reach_s = sample['relative_catchup_time_s'] if sample['relative_catchup_time_s'] is not None else -1.
+                        f.ambulance_x, f.ambulance_y = sample['x'], sample['y']
+                        f.ambulance_heading_deg = sample['heading_deg']
+                        f.ambulance_lat, f.ambulance_lon = world.projector.inverse(sample['x'], sample['y'])
+                        f.srm_count = self.engine.count if sample['srm_publishing'] else 0
+                        handle.publish_feedback(f)
+                time.sleep(.01)
+            with self.lock:
+                self.engine.finish('Backend disconnected', error=True)
+                result = SimulateEmergencyApproach.Result()
+                result.success = self.engine.state == 'COMPLETED'
+                result.message = self.engine.reason
+                result.elapsed_s = time.monotonic()-self.engine.t0
+                result.srm_count = self.engine.count if self.engine.config.output_format in ('srm', 'both') else 0
+                if handle.is_cancel_requested:
+                    handle.canceled()
+                elif result.success:
+                    handle.succeed()
+                else:
+                    handle.abort()
+                return result
+        except Exception as exc:
+            with self.lock:
+                self.engine.finish(f'Action execution failed: {exc}', error=True)
+            if handle.is_active:
+                handle.abort()
+            return SimulateEmergencyApproach.Result(success=False, message=str(exc))
+
+    def evaluate_shadow(self, messages, world, ego, mono, utc):
+        result = self.shadow_algorithm(messages, world, ego, mono, utc)
+        _, _, observed, receipts, _ = self.ingress.snapshot()
+        result['production_monitor_read_only'] = observed
+        result['production_monitor_age_s'] = {k: mono-t for k, t in receipts.items()}
+        result['shadow_heartbeat'] = {'mode': self.engine.state.lower(), 'age_s': 0.}
+        return result
+
+    def clear_markers(self):
+        self.shadow_algorithm = None  # discard this scenario's pure test tracks; production holds are untouched
+        self.markers.publish(MarkerArray(markers=[Marker(action=Marker.DELETEALL)]))
+
+    def on_clear(self, _request, response):
+        with self.lock:
+            if self.engine.state in ACTIVE:
+                response.success, response.message = False, 'Cancel the scenario before clearing its visualization'
+            else:
+                self.clear_markers()
+                response.success, response.message = True, 'Only test visualization was cleared'
+        return response
+
+    def publish_sample(self, messages, sample):
+        # Fixed publishers in the isolated context; never forward to the live context.
+        for key, value in messages.items():
+            (self.srm if key == 'srm' else self.bsm).publish(String(data=json.dumps(value, allow_nan=False)))
+        array = MarkerArray()
+        vehicle = Marker()
+        vehicle.header.frame_id = 'map'
+        vehicle.header.stamp = self.get_clock().now().to_msg()
+        vehicle.ns, vehicle.id, vehicle.type = 'SYNTHETIC_V2X_TEST', 1, Marker.CUBE
+        vehicle.pose.position.x, vehicle.pose.position.y, vehicle.pose.position.z = sample['x'], sample['y'], sample['z']+1.
+        vehicle.pose.orientation.z, vehicle.pose.orientation.w = math.sin(sample['yaw']/2), math.cos(sample['yaw']/2)
+        vehicle.scale.x, vehicle.scale.y, vehicle.scale.z = 7., 2.4, 2.
+        vehicle.color.r, vehicle.color.b, vehicle.color.a = 1., 1., .7
+        vehicle.lifetime.sec = 1
+        array.markers.append(vehicle)
+        text = Marker()
+        text.header = vehicle.header
+        text.ns, text.id, text.type = 'SYNTHETIC_V2X_TEST', 2, Marker.TEXT_VIEW_FACING
+        text.pose.position.x, text.pose.position.y, text.pose.position.z = sample['x'], sample['y'], sample['z']+3.
+        text.pose.orientation.w = 1.
+        text.scale.z = 1.5
+        text.color.r, text.color.g, text.color.a = 1., 1., 1.
+        text.text = f"SYNTHETIC {sample['station_id']} {self.engine.config.scenario}\n{sample['speed_mps']:.1f} m/s; {sample['distance_m']:.1f} m"
+        text.lifetime.sec = 1
+        array.markers.append(text)
+        path = Marker()
+        path.header = vehicle.header
+        path.ns, path.id, path.type = 'SYNTHETIC_V2X_TEST', 3, Marker.LINE_STRIP
+        path.pose.orientation.w = 1.
+        path.scale.x = .3
+        path.color.r, path.color.b, path.color.a = 1., 1., .8
+        path.lifetime.sec = 1
+        # Bounded and downsampled; the model never extrapolates past this trajectory.
+        stride = max(1, len(self.engine.path.pts)//300)
+        for station in self.engine.path.s[::stride]:
+            x, y, _ = self.engine.path.offset(station, self.engine.config.lateral_m)
+            path.points.append(Point(x=x, y=y, z=sample['z']))
+        array.markers.append(path)
+        if sample['conflict']:
+            marker = Marker()
+            marker.header = vehicle.header
+            marker.ns, marker.id, marker.type = 'SYNTHETIC_V2X_TEST', 4, Marker.SPHERE
+            marker.pose.position.x, marker.pose.position.y = sample['conflict']['x'], sample['conflict']['y']
+            marker.pose.orientation.w = 1.
+            marker.scale.x = marker.scale.y = marker.scale.z = 2.
+            marker.color.r, marker.color.g, marker.color.a = 1., .5, .8
+            marker.lifetime.sec = 1
+            array.markers.append(marker)
+        self.markers.publish(array)
+
+    def status(self):
+        with self.lock:
+            self.verify_isolation()
+            ego, world, observed, receipts, error = self.ingress.snapshot()
+            now = time.monotonic()
+            fresh = ego is not None
+            try:
+                if ego:
+                    ego.validate(now)
+            except ValueError:
+                fresh = False
+            lanes = world.graph.matching_lanes(ego.x, ego.y, ego.yaw) if world and ego and fresh else []
+            current_lanelet = lanes[0][1] if lanes else None
+            state = dict(current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode='shadow',
+                isolation_verified=not self.engine.isolation_error, isolation_error=self.engine.isolation_error,
+                live_domain=self.ingress.context.get_domain_id(), shadow_domain=self.context.get_domain_id(),
+                localization_fresh=fresh, ego=asdict(ego) if ego else None,
+                active_route=bool(world and world.route_ids), map_available=self.ingress.graph is not None,
+                generator_available=True, live_error=error, live_monitor=observed,
+                live_monitor_age_s={k: now-t for k, t in receipts.items()},
+                emergency_yield_available=now-receipts.get('heartbeat', -math.inf) < 2,
+                active_test_tracks=(self.engine.latest.get('algorithm', {}).get('tracks', [])
+                                    if self.engine.state in ACTIVE else []),
+                scenario_config=asdict(self.engine.config) if self.engine.config else None,
+                prepared=self.prepared, sample=self.engine.latest,
+                shadow_heartbeat=dict(mode=self.engine.state.lower(), age_s=0.),
+                shoulder_presets_enabled=False,
+                shoulder_blocker='Fresh occupancy, vehicle/planner limits and verified shoulder screening are not connected',
+                log_directory=self.engine.log_directory,
+                history=self.engine.history)
+            # Nulls for unavailable measurements; strict JSON avoids NaN/Infinity in UI/logs.
+            self.status_pub.publish(String(data=json.dumps(diagnostic_json(state), allow_nan=False)))
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description='Shadow-only vehicle test backend; no ROS remapping accepted')
+    parser.add_argument('--live-domain', type=int, default=0)
+    parser.add_argument('--shadow-domain', type=int, default=191)
+    parser.add_argument('--mode', default='shadow')
+    parser.add_argument('--log-root', default=None)
+    result = parser.parse_args(argv)
+    P.domains(result.live_domain, result.shadow_domain, result.mode)
+    return result
+
+
+def main(argv=None):
+    options = arguments(argv)
+    # Loopback transport is mandatory for both contexts on the Autoware host.
+    os.environ['ROS_LOCALHOST_ONLY'] = '1'
+    os.environ.pop('CYCLONEDDS_URI', None)
+    live, shadow = Context(), Context()
+    live.init(args=[], domain_id=options.live_domain)
+    shadow.init(args=[], domain_id=options.shadow_domain)
+    ingress = backend = None
+    ex_live = MultiThreadedExecutor(num_threads=2, context=live)
+    ex_shadow = MultiThreadedExecutor(num_threads=4, context=shadow)
+    threads = []
+    stopped = threading.Event()
+    def stop(_sig, _frame):
+        stopped.set()
+    old = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        ingress = Ingress(live)
+        backend = Backend(shadow, ingress, options.log_root)
+        ex_live.add_node(ingress)
+        ex_shadow.add_node(backend)
+        for executor in (ex_live, ex_shadow):
+            thread = threading.Thread(target=executor.spin, daemon=True)
+            thread.start()
+            threads.append(thread)
+        while not stopped.wait(.1):
+            if any(not thread.is_alive() for thread in threads):
+                raise RuntimeError('ROS executor disconnected')
+    finally:
+        if backend:
+            with backend.lock:
+                backend.shutting_down = True
+                backend.engine.finish('Backend shutdown', canceled=True)
+        for executor in (ex_shadow, ex_live):
+            executor.shutdown(timeout_sec=3.)
+        for node in (backend, ingress):
+            if node:
+                node.destroy_node()
+        for context in (shadow, live):
+            if context.ok():
+                context.shutdown()
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
