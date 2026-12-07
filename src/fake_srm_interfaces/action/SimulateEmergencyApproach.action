@@ -17,6 +17,8 @@ float64 initial_gap_m          # distance behind ego along path at start (e.g. 1
 float64 ambulance_speed_mps    # ambulance speed (e.g. 15.0)
 float64 publish_rate_hz        # SRM rate, 1..50 (e.g. 10.0; yield SRM timeout is 1 s)
 float64 max_duration_s         # hard timeout (e.g. 120.0)
+float64 cancel_after_s          # >0: stop SRM/BSM publication and cancel the goal after this delay
+float64 srm_cancel_after_s      # >0: stop SRM publication only; BSM continues
 float64 pass_distance_m        # finish when ambulance is this far AHEAD of ego (e.g. 180.0)
 float64 lateral_offset_m       # + = left of ego path (e.g. 3.5 = adjacent lane), 0 = same path
 uint32 requestor_id            # stationID written into the SRM (0 -> station_id param, 19)

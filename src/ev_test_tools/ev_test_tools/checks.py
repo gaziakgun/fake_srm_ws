@@ -21,6 +21,7 @@ class Check:
         self.t0 = self.clock()
         self.events = {}
         self.seen_states, self.seen_mo, self.seen_cls = [], [], []
+        self.state_history = []
         for c in self.manual:
             self.r[c] = (MANUAL, '')
 
@@ -41,11 +42,13 @@ class Check:
 
     def sample(self, s):
         self._track_seq(self.seen_states, s['state'])
+        if s['state']:
+            self.state_history.append((self.clock(), s['state']))
         self._track_seq(self.seen_mo, s['mo_state'])
         self._track_seq(self.seen_cls, s['cls'])
         if s['state'] in ('ERROR', 'FALLBACK_STOP'):
             self.set('no ERROR / FALLBACK_STOP', FAIL, s['state'])
-        if self.key != 'g':
+        if self.key not in ('g', 'p4'):
             if s['alarm'] and s['hb_age'] is not None and s['hb_age'] < 0.3:
                 self.set('no supervisor alarm while the node is alive', FAIL, 'alarm with a live heartbeat')
             if self.since('goal_end') is not None:
@@ -65,7 +68,7 @@ class Check:
     def finish(self):
         """Called after the settle time; fills in the criteria still pending."""
         self.r.setdefault('no ERROR / FALLBACK_STOP', (PASS, ''))
-        if self.key != 'g':
+        if self.key not in ('g', 'p4'):
             self.r.setdefault('no supervisor alarm while the node is alive', (PASS, ''))
             self.r.setdefault('max_velocity not stuck at 0 after the SRMs stop', (PASS, ''))
         self.final()
@@ -113,8 +116,19 @@ class A(Check):
         if fb and not fb['passed'] and fb['gap_m'] > 0 and fb['distance_m'] < 50 and (s['ego_v'] or 0) > 0.5:
             self.set('ego stopped while the ambulance is within 50 m', FAIL,
                      f'v {s["ego_v"]:.1f} m/s at {fb["distance_m"]:.0f} m')
+        confirm = self.events.get('confirm_ok') or {}
         if self.since('confirm_ok') is not None and 'RESUMING' not in self.m:
-            if s['state'] == 'RESUMING' or (self.seen_states[-2:] == ['RESUMING', 'IDLE']):
+            # The confirm service only accepts in WAITING_FOR_AMBULANCE. The node
+            # can traverse RESUMING and IDLE and re-enter STOPPING between the
+            # service return and our next DDS snapshot, so retain any observed
+            # resume transition from this scenario instead of timing out on the
+            # later retrigger.
+            if 'RESUMING' in self.seen_states:
+                self.m['RESUMING'] = True
+                self.set('RESUMING after a successful confirm', PASS)
+            elif s['state'] == 'IDLE' and confirm.get('state') in ('WAITING_FOR_AMBULANCE', 'RESUMING', 'IDLE'):
+                # A fast RESUMING->IDLE transition can fit between two monitor
+                # snapshots; a successful Trigger is only accepted from WAITING.
                 self.m['RESUMING'] = True
                 self.set('RESUMING after a successful confirm', PASS)
             elif self.since('confirm_ok') > 10:
@@ -338,4 +352,85 @@ class G(Check):
         self.r.setdefault('no automatic release before reset_stop', (PASS, ''))
 
 
-CHECKS = {'a': A, 'b': B, 'c': C_, 'd1': Oncoming, 'd2': WrongWay, 'e': E, 'f1': F1, 'f2': F2, 'g': G}
+
+
+class P1(Check):
+    def step(self, s):
+        if s.get('native_state') in ('PULLING_OVER', 'WAITING_FOR_AMBULANCE'):
+            self.set('native pull-over started', PASS, s.get('native_state'))
+        if s.get('native_state') == 'WAITING_FOR_AMBULANCE':
+            self.set('held on selected shoulder', PASS, str(s.get('shoulder_id')))
+        if s.get('native_state') in ('RETURNING', 'ENGAGING', 'COMPLETED'):
+            self.set('return lifecycle observed', PASS, s.get('native_state'))
+        if (s.get('native_state') == 'COMPLETED' and finite(s.get('actual_lateral'))
+                and abs(s['actual_lateral']) < .5 and (s.get('ego_v') or 0) > .5):
+            self.set('completed return to original lane', PASS, f"offset {s['actual_lateral']:.2f} m")
+
+    def final(self):
+        for c in ('native pull-over started', 'held on selected shoulder', 'return lifecycle observed',
+                  'completed return to original lane'):
+            self.r.setdefault(c, (FAIL, 'not observed'))
+
+
+class P2(Check):
+    def step(self, s):
+        if s.get('native_state') in ('PULLING_OVER', 'RETURNING'):
+            self.set('no shoulder maneuver for 15 m/s case', FAIL, s.get('native_state'))
+        if s.get('state') == 'STOPPING' and s.get('yield_mode') == 'IN_LANE':
+            self.set('in-lane fallback selected', PASS, s.get('mode_reason') or '')
+
+    def final(self):
+        self.r.setdefault('in-lane fallback selected', (FAIL, 'no in-lane STOPPING observed'))
+        self.r.setdefault('no shoulder maneuver for 15 m/s case', (PASS, ''))
+
+
+class P3(Check):
+    def step(self, s):
+        if s.get('native_state') == 'WAITING_FOR_AMBULANCE':
+            self.set('on shoulder before source cancellation', PASS, str(s.get('shoulder_id')))
+        if self.since('srm_cancel') is not None and s.get('native_state') == 'WAITING_FOR_AMBULANCE':
+            self.set('SRM-timeout held on shoulder', PASS, '')
+            if (s.get('status') or {}).get('srm_hold', {}).get('active'):
+                self.set('SRM-timeout policy active', PASS, (s.get('status') or {}).get('srm_hold', {}).get('case', ''))
+        if s.get('native_state') in ('RETURNING', 'ENGAGING', 'COMPLETED'):
+            self.set('return after timeout grant', PASS, s.get('native_state'))
+
+    def final(self):
+        for c in ('on shoulder before source cancellation', 'SRM-timeout held on shoulder',
+                  'SRM-timeout policy active', 'return after timeout grant'):
+            self.r.setdefault(c, (FAIL, 'not observed'))
+
+
+class P4(Check):
+    def step(self, s):
+        k = self.since('kill')
+        if k is None:
+            if s.get('hb_mode') == 'pulling_over' and s.get('native_state') == 'PULLING_OVER':
+                self.set('kill target pulling_over observed', PENDING, '')
+            return
+        self.set('kill target pulling_over observed', PASS, '')
+        if s.get('alarm') and 'watchdog operator alarm' not in self.r:
+            self.set('watchdog operator alarm', PASS if k <= 1. else FAIL,
+                     f"{k:.2f} s: " + ((s.get('sup') or {}).get('message') or ''))
+        if s.get('mrm') not in (None, 'NORMAL'):
+            self.set('no MRM', FAIL, s.get('mrm'))
+        if finite(s.get('ego_v')) and abs(s['ego_v']) < .05:
+            self.m['stopped'] = True
+            self.set('ego stopped and held', PASS, '')
+        elif self.m.get('stopped') and finite(s.get('ego_v')) and abs(s['ego_v']) > .3:
+            self.set('ego stopped and held', FAIL, f"moved {s['ego_v']:.2f} m/s after stopping")
+        if WATCHDOG_SOURCE in s.get('stopped_sources', []):
+            self.set('watchdog stop latched', PASS, '')
+        if s.get('native_state') in ('RETURNING', 'ENGAGING'):
+            self.set('no automatic return', FAIL, s.get('native_state'))
+        elif s.get('hb_mode') in ('pulling_over', 'on_shoulder', 'returning') or WATCHDOG_SOURCE in s.get('stopped_sources', []):
+            self.set('no automatic return', PASS, s.get('hb_mode') or 'watchdog stop')
+
+    def final(self):
+        self.r.setdefault('no MRM', (PASS, ''))
+        for c in ('kill target pulling_over observed', 'watchdog operator alarm',
+                  'watchdog stop latched', 'no automatic return', 'ego stopped and held'):
+            self.r.setdefault(c, (FAIL, 'not observed'))
+
+
+CHECKS = {'p1': P1, 'p2': P2, 'p3': P3, 'p4': P4, 'a': A, 'b': B, 'c': C_, 'd1': Oncoming, 'd2': WrongWay, 'e': E, 'f1': F1, 'f2': F2, 'g': G}

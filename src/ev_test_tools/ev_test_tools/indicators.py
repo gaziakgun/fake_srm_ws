@@ -91,6 +91,14 @@ def build(s, scenario=None):
     mo = s['mo_state']
     add('Decision', 'Move Over', GREY if not mo else GREEN if mo == 'IDLE' else YELLOW,
         f'{mo or "–"}; clearance {fmt(s["clearance"], 2, " m")}')
+    ym = s.get('yield_mode')
+    mode_reason = s.get('mode_reason') or ''
+    add('Decision', 'yield mode', GREY if not ym else GREEN if ym == 'PULL_OVER' else YELLOW,
+        f'{ym or "–"}: {mode_reason}')
+    shoulder = s.get('shoulder_id')
+    ahead = s.get('shoulder_ahead_m')
+    add('Decision', 'shoulder', GREEN if shoulder is not None else YELLOW if ym == 'IN_LANE' else GREY,
+        f'{shoulder if shoulder is not None else "none"}' + (f' — {ahead:.0f} m ahead' if finite(ahead) else ''))
     odd = ev.get('odd_warning')
     add('Decision', 'ODD', YELLOW if odd else (GREEN if s['status'] else GREY), odd or 'ok')
     # ---- ego ----
@@ -109,6 +117,9 @@ def build(s, scenario=None):
     lat = s['lateral']
     add('Ego', 'lateral offset', YELLOW if finite(lat) and abs(lat) > 0.01 else GREEN if finite(lat) else GREY,
         f'{fmt(lat, 2, " m")} (+ = left)')
+    actual = s.get('actual_lateral')
+    add('Ego', 'offset from original lane', YELLOW if finite(actual) and abs(actual) > .3 else GREEN if finite(actual) else GREY,
+        f'{fmt(actual, 2, " m")} (+ = left)')
     ft = ' | '.join(f['detail'] for f in s['factors'] if f.get('detail'))
     add('Ego', 'factor', YELLOW if ft else GREY, ft or 'none')
     # ---- safety ----
@@ -172,7 +183,9 @@ def enabled(s, busy, run_all):
         stop=running or bool(run_all),
         confirm_resume=ok and (idle or running), release_yield=ok and (idle or running),
         operator_release=ok and s['mo_state'] == 'HOLD_CLEARANCE',
-        watchdog_recovery=ok and (idle or running),
+        watchdog_recovery=ok and (idle or running) and
+        s.get('hb_mode') not in ('pulling_over', 'on_shoulder', 'returning') and
+        (s.get('sup') or {}).get('last_mode') not in ('pulling_over', 'on_shoulder', 'returning'),
         shutdown=busy != 'shutdown', shutdown_all=busy != 'shutdown', kill_leftovers=not busy)
     for k in C.SCENARIOS:
         e['run_' + k] = scen_ok

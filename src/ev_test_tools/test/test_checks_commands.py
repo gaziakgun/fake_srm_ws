@@ -28,6 +28,26 @@ def test_common_error_state_fails():
     assert chk.verdict() == K.FAIL
 
 
+def test_a_accepts_fast_resume_transition_after_successful_confirm():
+    chk = K.A('a')
+    chk.clock = lambda: 1.0
+    chk.event('confirm_ok', state='WAITING_FOR_AMBULANCE')
+    chk.sample(make_snap(state='IDLE'))  # RESUMING fit between monitor samples.
+    chk.finish()
+    assert chk.r['RESUMING after a successful confirm'][0] == K.PASS
+
+
+def test_a_ignores_resuming_before_confirm_and_accepts_resuming_after_it():
+    chk = K.A('a')
+    chk.clock = lambda: 1.0
+    chk.sample(make_snap(state='RESUMING'))
+    chk.event('confirm_ok', state='STOPPING')
+    chk.sample(make_snap(state='STOPPING'))
+    chk.sample(make_snap(state='RESUMING'))
+    chk.finish()
+    assert chk.r['RESUMING after a successful confirm'][0] == K.PASS
+
+
 def test_b_follow_pass_and_gap_fail():
     good = [make_snap(cls='AHEAD_MOVING', fb=dict(gap_m=-160.0))] * 3
     chk = run(K.CHECKS['b']('b'), good + [make_snap()] * 40, events=[(3, 'goal_end')])
@@ -66,7 +86,9 @@ def test_manual_criteria_never_turn_into_pass():
 
 
 def test_scenario_table():
-    assert list(C.SCENARIOS) == ['a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g']
+    assert list(C.SCENARIOS) == ['a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g', 'p1', 'p2', 'p3', 'p4']
+    assert 'p1' in __import__('ev_test_tools.runner', fromlist=['RUN_ALL']).RUN_ALL
+    assert 'p4' == __import__('ev_test_tools.runner', fromlist=['RUN_ALL']).RUN_ALL[-1]
     assert C.SCENARIOS['g'][3] == C.GOAL_A and C.SCENARIOS['g'][5] and not C.SCENARIOS['g'][4]
     assert C.lateral_of(C.GOAL_F1) == -3.2 and C.lateral_of(C.GOAL_E) == 0.0
     assert set(K.CHECKS) == set(C.SCENARIOS)
@@ -76,3 +98,69 @@ def test_scenario_table():
 def test_commands_are_verbatim_in_manual_run():
     assert C.check_against_doc() == []
     assert C.doc_section('a').startswith('### a)') and 'Fail if' in C.doc_section('f')
+
+
+def test_p1_requires_shoulder_hold_and_return():
+    snaps = [make_snap(native_state='PULLING_OVER', yield_mode='PULL_OVER'),
+             make_snap(native_state='WAITING_FOR_AMBULANCE', yield_mode='PULL_OVER'),
+             make_snap(native_state='RETURNING', yield_mode='PULL_OVER'),
+             make_snap(native_state='COMPLETED', yield_mode='PULL_OVER', actual_lateral=.1)]
+    chk = run(K.CHECKS['p1']('p1'), snaps)
+    assert chk.verdict() == K.PASS, chk.lines()
+
+
+def test_p2_requires_in_lane_stop_without_shoulder_maneuver():
+    chk = run(K.CHECKS['p2']('p2'), [make_snap(state='STOPPING', yield_mode='IN_LANE')])
+    assert chk.verdict() == K.PASS, chk.lines()
+    chk = run(K.CHECKS['p2']('p2'), [make_snap(state='STOPPING', yield_mode='PULL_OVER',
+                                                native_state='PULLING_OVER')])
+    assert chk.verdict() == K.FAIL
+
+
+def test_p3_times_out_on_shoulder_then_returns():
+    chk = K.CHECKS['p3']('p3')
+    chk.event('srm_cancel')
+    chk.sample(make_snap(native_state='WAITING_FOR_AMBULANCE', yield_mode='PULL_OVER',
+                         srm_hold=dict(active=True, case='max_hold')))
+    chk.sample(make_snap(native_state='RETURNING', yield_mode='PULL_OVER'))
+    chk.finish()
+    assert chk.verdict() == K.PASS, chk.lines()
+
+
+def test_p4_watchdog_holds_without_automatic_return():
+    chk = K.CHECKS['p4']('p4')
+    chk.event('kill', mode='pulling_over', native_state='PULLING_OVER')
+    chk.sample(make_snap(hb_mode='pulling_over', native_state='PULLING_OVER', alarm=True,
+                         stopped=('cuip_v2x_emergency_yield_watchdog',), hb_age=1.0, ego_v=0.))
+    chk.finish()
+    assert chk.verdict() == K.PASS, chk.lines()
+
+
+def test_cancel_after_s_is_validated_and_mode_indicators_are_present():
+    from fake_srm_generator.goal_check import check_goal
+    class G:
+        scenario='behind'; initial_gap_m=250.; ambulance_speed_mps=10.; publish_rate_hz=10.
+        max_duration_s=120.; pass_distance_m=200.; lateral_offset_m=0.; requestor_id=19
+        cancel_after_s=0.; srm_cancel_after_s=65.; output_format='both'; stop_at_s=0.; stop_duration_s=0.
+        conflict_eta_s=0.; latency_mean_s=0.; latency_jitter_s=0.; drop_rate=0.; clock_skew_s=0.
+    assert check_goal(G(), 150., 20.) == []
+    assert 'output_format: srm' in C.GOAL_P3
+    assert 'srm_cancel_after_s:' not in C.GOAL_P3
+    snap = make_snap(yield_mode='PULL_OVER', native_state='WAITING_FOR_AMBULANCE')
+    assert snap['yield_mode'] == 'PULL_OVER' and snap['native_state'] == 'WAITING_FOR_AMBULANCE'
+    assert snap['shoulder_id'] == 2011728
+
+
+def test_p1_incomplete_departure_is_not_a_completed_return():
+    chk = run(K.P1('p1'), [make_snap(native_state='PULLING_OVER'),
+        make_snap(native_state='WAITING_FOR_AMBULANCE'), make_snap(native_state='RETURNING')])
+    assert chk.verdict() == K.FAIL
+
+
+def test_p4_fails_if_the_ego_moves_again_under_the_watchdog():
+    chk = K.P4('p4')
+    chk.event('kill')
+    chk.sample(make_snap(alarm=True, ego_v=0., stopped=('cuip_v2x_emergency_yield_watchdog',)))
+    chk.sample(make_snap(alarm=True, ego_v=1., stopped=('cuip_v2x_emergency_yield_watchdog',)))
+    chk.finish()
+    assert chk.verdict() == K.FAIL

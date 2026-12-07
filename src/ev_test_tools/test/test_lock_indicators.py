@@ -8,7 +8,8 @@ from ev_test_tools import indicators as I  # noqa: E402
 from ev_test_tools.monitor import build_snapshot, evaluate_lock, flat_tracks, yield_process  # noqa: E402
 
 G = dict(sim=True, vehicle=[], yield_pid=1, yield_params=['/a/sim_ev_classifier.yaml', '/tmp/launch_params_x'])
-ST = dict(ev_classifier=dict(enabled=True, move_over=dict(enabled=True)))
+ST = dict(ev_classifier=dict(enabled=True, move_over=dict(enabled=True)),
+          yield_mode=dict(enabled=True, mode='IN_LANE'))
 
 
 def test_lock_ok_with_launch_generated_params():
@@ -27,7 +28,8 @@ def test_lock_refuses_each_condition():
         (dict(G, yield_params=[]), ST, 0.1, '0', 'profile'),
         (dict(G), None, None, '0', 'no yield node status'),
         (dict(G), ST, 5.0, '0', 'no yield node status'),
-        (dict(G), dict(ev_classifier=dict(enabled=True, move_over=dict(enabled=False))), 0.1, '0', 'sim profile'),
+        (dict(G), dict(ev_classifier=dict(enabled=True, move_over=dict(enabled=False)), yield_mode=dict(enabled=True)), 0.1, '0', 'sim profile'),
+        (dict(G), dict(ev_classifier=dict(enabled=True, move_over=dict(enabled=True))), 0.1, '0', 'pull-over sim profile'),
     ]
     for g, st, age, dom, why in cases:
         ok, reason = evaluate_lock(g, st, age, dom)
@@ -71,6 +73,8 @@ def test_indicators_live_values_and_colours():
     assert items['tau']['color'] == 'red' and out['big']['tau_bar'] == 100
     assert out['big']['yield_state'] == 'STOPPING' and out['big']['yield_color'] == 'yellow'
     assert items['supervisor']['color'] == 'red' and items['watchdog stop']['text'] == 'ACTIVE'
+    assert items['yield mode']['text'].startswith('IN_LANE:')
+    assert items['shoulder']['text'] == '2011728 — 62 m ahead'
     assert items['MRM']['color'] == 'red' and items['lateral offset']['color'] == 'yellow'
     assert out['plot'] == dict(ego_v=10.0, gap=150.0, tau=12.0)
 
@@ -83,6 +87,8 @@ def test_button_enables():
     assert not e['run_b'] and not e['reset'] and e['stop'] and e['confirm_resume'] and e['watchdog_recovery']
     e = I.enabled(make_snap(mo_state='HOLD_CLEARANCE'), 'scenario f2', None)
     assert e['operator_release']
+    e = I.enabled(make_snap(hb_mode='on_shoulder', alarm=True), None, None)
+    assert not e['watchdog_recovery']
     e = I.enabled(make_snap(lock=(False, 'no sim')), None, None)
     assert not any(e[k] for k in ('run_a', 'reset', 'engage', 'confirm_resume', 'watchdog_recovery'))
     assert e['shutdown'] and e['shutdown_all']

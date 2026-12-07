@@ -56,8 +56,8 @@ def scenario_a(stop_tau=14.8):
 def test_scenario_a_runs_the_manual_commands_in_order_and_passes():
     r, shell = make(scenario_a(), durations=dict(waitdist=5, confirm=45, goal=60))
     assert r.scenario_run('a') == 'PASS'
-    assert shell.cmds[:4] == [C.STOP, C.INIT, C.CLEAR, C.ROUTE]
-    assert shell.cmds[4] == C.ENGAGE
+    assert shell.cmds[:5] == [C.STOP, C.RESET_LATERAL, C.INIT, C.CLEAR, C.ROUTE]
+    assert shell.cmds[5] == C.ENGAGE
     assert shell.spawned == [C.waitdist(80), C.GOAL_A, C.CONFIRM_LOOP]
     assert r.results['a'] == 'PASS' and r.step == 'done'
     lines = '\n'.join(r.details['a'])
@@ -133,6 +133,7 @@ def test_g_kills_during_approaching_and_judges_the_watchdog():
                              goal_active=True)
         if k < 13:
             return make_snap(cls='BEHIND_APPROACHING', tau=15.0, hb_age=k + 1, alarm=True, ego_v=max(0, 10 - k),
+                             lock=(False, 'yield node not running'),
                              stopped=('cuip_v2x_emergency_yield_watchdog',), goal_active=True)
         return make_snap(state='STOPPING', hb_mode='stopping', hb_pid=200, adopted=True, ego_v=0.0,
                          stopped=('cuip_v2x_emergency_yield',), goal_active=rel < 40)

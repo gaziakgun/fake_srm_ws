@@ -18,7 +18,7 @@ from . import commands as C
 from .monitor import finite
 
 RUN_DIR = os.path.expanduser('~/.cache/ev_test_panel')
-RUN_ALL = ('a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g')
+RUN_ALL = ('a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g', 'p1', 'p2', 'p3', 'p4')
 TERMINALS = {'t1': ('T1 sim', C.T1), 't2': ('T2 yield + supervisor', C.T2), 't3': ('T3 generator', C.T3)}
 NOT_SIM = re.compile(r'emergency_yield|yield_supervisor|fake_srm_action')   # leftovers without the sim
 
@@ -334,8 +334,18 @@ class Runner:
 
     # ------------------------------------------------------------- prep
     def do_reset(self):
-        self.log('RESET: change_to_stop, initialize, sleep 3, clear_route, set_route_points')
-        ok = [self.call_ok(C.STOP), self.call_ok(C.INIT)]
+        snapshot = self.monitor.snapshot()
+        status = snapshot.get('status') or {}
+        if (snapshot.get('sup') or {}).get('pullover_interrupted') or (status.get('yield_mode') or {}).get('operator_hold'):
+            raise RuntimeError('interrupted pull-over: keep stopped; manual route recovery required (MANUAL_RUN p4)')
+        self.log('RESET: change_to_stop, zero simulator side shift, initialize, sleep 3, clear_route, set_route_points')
+        stopped = self.call_ok(C.STOP)
+        if not stopped:
+            raise RuntimeError('change_to_stop failed')
+        rc, _ = self.run(C.RESET_LATERAL, timeout=10)
+        if rc:
+            raise RuntimeError('simulator lateral reset failed')
+        ok = [stopped, self.call_ok(C.INIT)]
         self.sleep(3)
         ok += [self.call_ok(C.CLEAR), self.call_ok(C.ROUTE)]
         self.log('RESET ' + ('OK' if all(ok) else f'FAILED (per call: {ok})'))
@@ -370,6 +380,9 @@ class Runner:
 
     def do_watchdog_recovery(self):
         """MANUAL_RUN 5.2. The caller confirmed "Scene clear?"."""
+        sup = self.monitor.snapshot().get('sup') or {}
+        if sup.get('pullover_interrupted') or sup.get('last_mode') in ('pulling_over', 'on_shoulder', 'returning'):
+            raise RuntimeError('pull-over watchdog recovery is manual: restore the original route at standstill; see MANUAL_RUN p4')
         self.log('RECOVERY 5.2 (operator confirmed: scene clear)')
         if not self.call_ok(C.STOP):
             raise RuntimeError('change_to_stop failed')
@@ -417,6 +430,11 @@ class Runner:
         try:
             self._set_step('reset')
             self.do_reset()
+            speed_cmd = {'p1': C.EGO_SPEED_SET_5, 'p2': C.EGO_SPEED_SET_11,
+                         'p3': C.EGO_SPEED_SET_5, 'p4': C.EGO_SPEED_SET_5}.get(key)
+            if speed_cmd:
+                self._set_step('set sim ego speed cap')
+                self.run(speed_cmd, timeout=10)
             self._check_stop()
             self._set_step('engage')
             self.do_engage()
@@ -436,14 +454,28 @@ class Runner:
             hold_since = None
             while True:
                 s = self.monitor.snapshot()
-                if not s['lock'][0]:
+                # After the deliberate kill, keep observing the watchdog through
+                # the expected loss of yield status/PID. This grants no command
+                # authority: every later command still calls guard(). Loss of
+                # the simulator or appearance of a vehicle still stops the run.
+                expected_loss = (key in ('g', 'p4') and 'kill' in chk.events
+                    and getattr(self.monitor, 'domain', '0') == '0'
+                    and s['graph'].get('sim') and not s['graph'].get('vehicle'))
+                if not s['lock'][0] and not expected_loss:
                     self.log('SAFETY LOCK during the scenario: ' + s['lock'][1] + ' -> stopping the goal')
                     self.stop_evt.set()
+                # Register the confirm edge before sampling the same heartbeat;
+                # the yield can transition through RESUMING between two 10 Hz
+                # monitor samples after the Trigger response succeeds.
+                if cp is not None and cp.poll() == 0 and 'confirm_ok' not in chk.events:
+                    s = self.monitor.snapshot()
+                    chk.event('confirm_ok', state=s['state'])
                 chk.sample(s)
-                if kill and 'kill' not in chk.events and s['hb_mode'] == 'approaching' and finite(s['tau']) \
-                        and s['tau'] <= 21.0:
-                    chk.event('kill', pid=s['hb_pid'], tau=s['tau'])
-                    self._set_step(f'kill -9 (heartbeat approaching, tau {s["tau"]:.1f} s)')
+                kill_ready = (s['hb_mode'] == 'pulling_over' and s['native_state'] == 'PULLING_OVER') if key == 'p4' else (
+                    s['hb_mode'] == 'approaching' and finite(s['tau']) and s['tau'] <= 21.0)
+                if kill and 'kill' not in chk.events and kill_ready:
+                    chk.event('kill', pid=s['hb_pid'], tau=s['tau'], mode=s['hb_mode'], native_state=s['native_state'])
+                    self._set_step('kill -9 during ' + ('PULLING_OVER' if key == 'p4' else f'approaching, tau {s["tau"]:.1f} s'))
                     self.run(C.KILL9, timeout=5)
                 if auto_release and s['mo_state'] == 'HOLD_CLEARANCE' and 'release_ok' not in chk.events:
                     if (s['ego_v'] or 0) < 0.05:
@@ -453,12 +485,16 @@ class Runner:
                             self.do_release_yield()
                     else:
                         hold_since = None
-                if cp is not None and cp.poll() == 0 and 'confirm_ok' not in chk.events:
-                    chk.event('confirm_ok')
+                if key == 'p3' and 'srm_cancel' not in chk.events and s.get('native_state') == 'WAITING_FOR_AMBULANCE':
+                    rc, out = self.run(C.CANCEL_GOAL, timeout=10)
+                    if rc or 'return_code=0' not in out:
+                        raise RuntimeError('p3 source cancellation was not accepted')
+                    chk.event('srm_cancel')
+                    self.log('p3: SRM-only action canceled while held on the shoulder; waiting for timeout policy')
                 if gp.poll() is not None and 'goal_end' not in chk.events:
                     chk.event('goal_end')
                     self._set_step('goal ended: settling')
-                    settle_end = self.clock() + (30 if key == 'g' else 25)
+                    settle_end = self.clock() + (90 if key == 'p3' else 30 if key in ('g', 'p4') else 60 if key == 'p1' else 25)
                 if self.stop_evt.is_set():
                     raise Stopped()
                 if settle_end:
@@ -491,6 +527,9 @@ class Runner:
         finally:
             for n in ('waitdist', 'goal', 'confirm'):
                 self.interrupt(n)
+            if key in ('p1', 'p2', 'p3', 'p4'):
+                # Clear only the sim velocity cap this scenario set, even on failure.
+                self.run(C.EGO_SPEED_CLEAR, timeout=10, guard=False)
         self.results[key] = verdict
         self.details[key] = chk.lines()
         return verdict

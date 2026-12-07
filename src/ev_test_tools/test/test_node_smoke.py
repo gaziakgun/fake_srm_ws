@@ -39,9 +39,9 @@ def test_backend_services_status_and_lock():
         assert [g['title'] for g in status['indicators']] == ['Ambulance', 'V2X', 'Decision', 'Ego', 'Safety']
         assert not status['enabled']['run_a'] and status['runner']['busy'] is None
         scen = json.loads(got['scen'])
-        assert scen['order'] == ['a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g']
+        assert scen['order'] == ['a', 'b', 'c', 'd1', 'd2', 'e', 'f1', 'f2', 'g', 'p1', 'p2', 'p3', 'p4']
         names = {n for n, _ in client.get_service_names_and_types() if n.startswith('/ev_test/')}
-        for s in ('run_a', 'run_f1', 'run_all', 'stop', 'watchdog_recovery', 'operator_release', 'shutdown',
+        for s in ('run_a', 'run_f1', 'run_p1', 'run_p4', 'run_all', 'stop', 'watchdog_recovery', 'operator_release', 'shutdown',
                   'shutdown_all', 'start_yield', 'start_generator', 'start_sim', 'confirm_resume'):
             assert '/ev_test/' + s in names
         cli = client.create_client(Trigger, '/ev_test/run_a')

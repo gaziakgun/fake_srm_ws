@@ -87,8 +87,9 @@ def evaluate_lock(g, status, status_age, domain):
     if status is None or status_age is None or status_age > 2.0:
         return False, 'no yield node status'
     ev = status.get('ev_classifier') or {}
-    if not (ev.get('enabled') and (ev.get('move_over') or {}).get('enabled')):
-        return False, 'loaded profile is not the sim profile (classifier/Move Over not enabled)'
+    ym = status.get('yield_mode') or {}
+    if not (ev.get('enabled') and (ev.get('move_over') or {}).get('enabled') and ym.get('enabled')):
+        return False, 'loaded profile is not the pull-over sim profile (classifier/Move Over/pullover not enabled)'
     return True, 'sim + sim profile verified'
 
 
@@ -104,6 +105,7 @@ def build_snapshot(d, ages, rates, g, lock):
     fb = d.get('fb') if fb_fresh else None
     goal_active = any(s in (1, 2, 3) for s in (d.get('goal_status') or []))
     mo = ev.get('move_over') or {}
+    ym = (st or {}).get('yield_mode') or {}
     stopped = d.get('stopped') or {}
     odom = d.get('odom') or {}
     trig = None
@@ -113,6 +115,9 @@ def build_snapshot(d, ages, rates, g, lock):
     return dict(
         lock=lock, graph=g, ages=ages, rates=rates, raw=d,
         status=st, ev=ev, track=track, tracks=tracks, state=(st or {}).get('state'),
+        yield_mode=ym.get('mode'), mode_reason=ym.get('reason'), mode_text=ym.get('text'),
+        shoulder_id=ym.get('shoulder_id'), shoulder_ahead_m=ym.get('shoulder_ahead_m'),
+        native_state=ym.get('native_state'),
         reason=(st or {}).get('reason'), cls=(track or {}).get('cls'), tau=(track or {}).get('tau_s'),
         trigger_time=trig, limit=ev.get('velocity_limit_mps'), limit_src=ev.get('velocity_limit_source'),
         mo=mo, mo_state=mo.get('state'), clearance=((mo.get('scene') or {}).get('clearance_m')),
@@ -120,7 +125,8 @@ def build_snapshot(d, ages, rates, g, lock):
         sup=d.get('sup'), alarm=bool((d.get('sup') or {}).get('alarm')), mrm=(d.get('mrm') or {}).get('state'),
         stopped_sources=stopped.get('sources', []), ego_v=odom.get('v'), ego_xy=(odom.get('x'), odom.get('y')),
         opmode=(d.get('opmode') or {}).get('mode'), auto_ok=(d.get('opmode') or {}).get('auto_ok'),
-        maxv=d.get('maxv'), lateral=d.get('lateral'), factors=d.get('factors') or [],
+        maxv=d.get('maxv'), lateral=d.get('lateral'),
+        actual_lateral=ev.get('ego_lateral_offset_m'), factors=d.get('factors') or [],
         fb=fb, gap=(fb or {}).get('gap_m'), goal_active=goal_active)
 
 
@@ -133,7 +139,8 @@ def brief(s):
     track = (f"track {t.get('station')} {t.get('cls')} {t.get('response')} tau={t.get('tau_s')} "
              f"s_rel={t.get('s_rel_m')} d_lat={t.get('d_lat_m')}") if t else 'no track'
     lim = s['limit']
-    return (f"{st.get('state'):<22} {track} | lim={None if lim is None else round(lim, 1)} "
+    ym = st.get('yield_mode') or {}
+    return (f"{st.get('state'):<22} mode={ym.get('mode')} shoulder={ym.get('shoulder_id')} {track} | lim={None if lim is None else round(lim, 1)} "
             f"src={s['limit_src']} mo={s['mo_state']} | {st.get('reason')}")
 
 

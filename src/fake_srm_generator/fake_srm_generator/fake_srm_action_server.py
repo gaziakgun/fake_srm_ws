@@ -34,6 +34,7 @@ from fake_srm_generator.trajectory import (
 from fake_srm_generator.lanelet_path import (PolylinePath, build_centerline, first_conflict,
                                              sequence_centerline)
 from fake_srm_generator.scenario import Motion, Network
+from fake_srm_generator.schedule import cancel_srm_stream
 
 PATH_SOURCES = ('breadcrumb', 'lanelet')
 OUTPUT_FORMATS = ('srm', 'bsm', 'both')
@@ -369,6 +370,12 @@ class FakeSrmActionServer(Node):
                 if goal_handle.is_cancel_requested:
                     return finish(False, 'canceled - stopped publishing', 'canceled')
                 now = time.monotonic()
+                if g.cancel_after_s > 0 and now-t0 >= g.cancel_after_s:
+                    return finish(False, f'simulated V2X source cancellation after {g.cancel_after_s:g} s', 'canceled')
+                if cancel_srm_stream(send_srm, g.srm_cancel_after_s, now-t0):
+                    send_srm = False
+                    next_gen = math.inf
+                    self.get_logger().info(f'Simulated SRM cancellation after {g.srm_cancel_after_s:g} s; BSM continues')
                 if now - t0 > g.max_duration_s:
                     return finish(True if scenario in ('ahead', 'path', 'parked') else passed,
                                   'max_duration reached', 'succeed')
