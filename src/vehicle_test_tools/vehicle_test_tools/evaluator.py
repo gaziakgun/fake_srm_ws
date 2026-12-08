@@ -33,6 +33,7 @@ class Evaluator(Ingress):
         self.algorithm, self.session, self.started_utc = None, None, None
         self.generator_receipt, self.generator_active = -float('inf'), False
         self.last_algorithm, self.failure = {}, ''
+        self.generator_error = ''
         self.output = self.create_publisher(String, P.EVALUATION, LATCHED)
         self.create_subscription(String, P.STATUS, self.on_generator_status, LATCHED)
         self.create_subscription(String, self.profile.srm, self.on_srm, OBSERVATION_QOS)
@@ -52,6 +53,13 @@ class Evaluator(Ingress):
     def on_generator_status(self, msg):
         status = json.loads(msg.data)
         self.generator_receipt = time.monotonic()
+        self.generator_error = ''
+        if (status.get('mode') != self.profile.mode
+                or status.get('configuration') != self.configuration.report()):
+            self.generator_error = 'Generator operating profile or configuration differs'
+            self.generator_active = False
+            self.algorithm, self.last_algorithm = None, {}
+            return
         active = status.get('state') in ACTIVE
         session = status.get('session')
         if active and session and (session != self.session or self.algorithm is None):
@@ -97,6 +105,8 @@ class Evaluator(Ingress):
         try:
             if error:
                 raise ValueError(error)
+            if self.generator_error:
+                raise ValueError(self.generator_error)
             if self.ego is None or self.world is None:
                 raise ValueError(self.error or 'Awaiting live map/projector/route/odometry copies')
             self.ego.validate(now)

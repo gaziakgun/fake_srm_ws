@@ -22,7 +22,7 @@ from rclpy.node import Node
 from rclpy.serialization import serialize_message, deserialize_message
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String
-from visualization_msgs.msg import MarkerArray
+from visualization_msgs.msg import Marker, MarkerArray
 from autoware_map_msgs.msg import LaneletMapBin, MapProjectorInfo
 from autoware_planning_msgs.msg import LaneletRoute, LaneletSegment, LaneletPrimitive
 from fake_srm_interfaces.action import SimulateEmergencyApproach
@@ -114,40 +114,46 @@ def binary_context(tmp_path_factory):
         ctx.shutdown()
 
 
-@pytest.mark.parametrize('format,fault,mode', [
-    ('srm','none','shadow'), ('bsm','none','shadow'), ('both','none','shadow'),
-    ('both','packet-loss','shadow'), ('both','delayed','shadow'), ('both','stale','shadow'),
-    ('both','duplicates','shadow'), ('both','malformed','shadow'), ('both','source-switching','shadow'),
-    ('both','none','simulation-validation'),
-])
+CASES = [(format, fault, mode)
+         for mode in ('shadow', 'simulation-validation')
+         for format, fault in [('srm', 'none'), ('bsm', 'none'), ('both', 'none'),
+                               ('both', 'packet-loss'), ('both', 'delayed'), ('both', 'stale'),
+                               ('both', 'duplicates'), ('both', 'malformed'), ('both', 'source-switching')]]
+
+
+@pytest.mark.parametrize('format,fault,mode', CASES)
 def test_independent_process_pipeline_and_faults(binary_context, tmp_path, format, fault, mode):
     data, projector, params = binary_context
     # Distinct domains per case avoid stale discovery from deliberately killed processes.
-    case = [('srm','none','shadow'), ('bsm','none','shadow'), ('both','none','shadow'),
-            ('both','packet-loss','shadow'), ('both','delayed','shadow'), ('both','stale','shadow'),
-            ('both','duplicates','shadow'), ('both','malformed','shadow'), ('both','source-switching','shadow'),
-            ('both','none','simulation-validation')].index((format,fault,mode))
-    live_id, shadow_id = 192+2*case, 193+2*case
+    case = CASES.index((format, fault, mode))
+    live_id, shadow_id = 180+2*case, 181+2*case
     live, shadow = Context(), Context()
     live.init(args=[], domain_id=live_id)
     shadow.init(args=[], domain_id=shadow_id)
     fixture = Node('live_vehicle_fixture', context=live, enable_rosout=False)
     panel = Node('vehicle_test_panel', context=shadow, enable_rosout=False, start_parameter_services=False)
     observed, evaluation, contexts, maps, forbidden, observations = [], [], [], [], [], []
+    virtual_markers = []
     from vehicle_test_tools.delivery import OperatingProfile
     profile = OperatingProfile(mode)
     for topic in (profile.srm, profile.bsm):
-        panel.create_subscription(String, topic, lambda m: observations.append((time.monotonic(), m.data)), OBSERVATION_QOS)
+        panel.create_subscription(String, topic,
+            lambda m, t=topic: observations.append((t, time.monotonic(), m.data)), OBSERVATION_QOS)
     panel.create_subscription(String, P.STATUS, lambda m: observed.append(json.loads(m.data)), LATCHED)
     panel.create_subscription(String, P.EVALUATION, lambda m: evaluation.append(json.loads(m.data)), LATCHED)
     panel.create_subscription(MarkerArray, P.CONTEXT_MARKERS, contexts.append, LATCHED)
     panel.create_subscription(MarkerArray, P.MAP_MARKERS, maps.append, LATCHED)
+    panel.create_subscription(MarkerArray, P.MARKERS, virtual_markers.append, LATCHED)
     for topic in ['/v2x/srm','/v2x/bsm','/initialpose','/control/command/control_cmd',
-                  '/planning/scenario_planning/max_velocity', P.LIVE['lateral_offset']]:
+                  '/planning/scenario_planning/max_velocity',
+                  '/planning/scenario_planning/max_velocity_candidates',
+                  '/planning/scenario_planning/clear_velocity_limit', P.LIVE['lateral_offset']]:
         fixture.create_subscription(String, topic, forbidden.append, OBSERVATION_QOS)
     from std_srvs.srv import Trigger
     for name in ['/api/routing/clear_route','/api/routing/set_route_points',
                  '/api/localization/initialize','/api/operation_mode/change_to_autonomous',
+                 '/api/operation_mode/change_to_stop', '/v2x/emergency_yield/confirm_resume',
+                 '/v2x/emergency_yield/prepare_reset', '/v2x/emergency_yield/clear_failure',
                  '/emergency_yield/release_yield','/control/vehicle_cmd_gate/set_stop']:
         def trip(req, response):
             forbidden.append(True)
@@ -185,7 +191,12 @@ def test_independent_process_pipeline_and_faults(binary_context, tmp_path, forma
         assert not evaluation[-1]['execute_actions']
         assert maps and contexts
         assert {'LIVE_LANELET_MAP','LIVE_ACTIVE_ROUTE'} <= {m.ns for m in maps[-1].markers}
-        if format == 'both' and fault == 'none' and mode == 'shadow':
+        assert observed[-1]['mode'] == evaluation[-1]['mode'] == mode
+        assert not observed[-1]['deployment_profile']['physical_actuation_enabled']
+        other_profile = OperatingProfile('simulation-validation' if mode == 'shadow' else 'shadow')
+        assert not panel.get_publishers_info_by_topic(other_profile.srm)
+        assert not panel.get_publishers_info_by_topic(other_profile.bsm)
+        if format == 'both' and fault == 'none':
             preflight = subprocess.run([sys.executable,'-c','from vehicle_test_tools.preflight import main; raise SystemExit(main())']
                                       + args + ['--expect-running','--timeout','1.5'], text=True,capture_output=True, timeout=10.)
             report = json.loads(preflight.stdout)
@@ -208,6 +219,29 @@ def test_independent_process_pipeline_and_faults(binary_context, tmp_path, forma
         counts = last['input_counts']
         expected = {'srm','bsm'} if format == 'both' else {format}
         assert {s for s,n in counts.items() if n['received']} == expected
+        if fault == 'none':
+            from cuip_v2x_emergency_yield.srm_adapter import read_srm
+            from cuip_v2x_emergency_yield.bsm_adapter import read_bsm
+            measurement = {}
+            for source in expected:
+                topic = profile.srm if source == 'srm' else profile.bsm
+                received = [(when, text) for t, when, text in observations if t == topic]
+                assert len(received) >= 10, (source, len(received))
+                hz = (len(received)-1)/(received[-1][0]-received[0][0])
+                assert 7.5 <= hz <= 12.5, (source, hz)  # localhost DDS/scheduler tolerance
+                decoded = [(read_srm(text, time.time(), monitored=[], prefer_j2735=True)
+                            if source == 'srm' else read_bsm(text, time.time())) for _, text in received]
+                assert all(o.station_id == 0xf0000001 and o.speed_mps == pytest.approx(15., abs=.02)
+                           and o.heading_deg == pytest.approx(90., abs=.02) for o in decoded)
+                positions = [TmercProjection('TransverseMercator', 'WGS84', 35., -85., 1.).forward(o.lat, o.lon)
+                             for o in decoded]
+                assert all(abs(y) <= .02 for x, y in positions)
+                elapsed = decoded[-1].source_timestamp-decoded[0].source_timestamp
+                assert elapsed > 1. and positions[-1][0] > positions[0][0]
+                assert (positions[-1][0]-positions[0][0])/elapsed == pytest.approx(15., abs=.1)
+                measurement[source] = dict(received=len(received), measured_hz=hz,
+                    travel_m=positions[-1][0]-positions[0][0], source_elapsed_s=elapsed)
+            (tmp_path/'observation_measurements.json').write_text(json.dumps(measurement, indent=2))
         if fault == 'stale':
             assert all(counts[s]['accepted'] == 0 and counts[s]['rejected'] > 0 for s in expected)
             assert sum(last['rejected_by_source'].values()) > 0
@@ -231,7 +265,20 @@ def test_independent_process_pipeline_and_faults(binary_context, tmp_path, forma
                         for info in fixture.get_publishers_info_by_topic(topic)
                         if info.node_name in ('vehicle_test_live_reader','vehicle_test_backend','vehicle_test_evaluator')]
         assert live_outputs == []
-        if format == 'both' and fault == 'none' and mode == 'shadow':
+        if format == 'both' and fault == 'none':
+            # Cancel the shared generator in each enabled profile. The synthetic
+            # markers disappear while live map/ego context remains available.
+            handle = result(action.send_goal_async(goal))
+            assert handle.accepted
+            wait(lambda: observed[-1]['state'] == 'RUNNING')
+            assert result(handle.cancel_goal_async()).goals_canceling
+            assert result(handle.get_result_async()).status == 5  # STATUS_CANCELED
+            wait(lambda: virtual_markers and any(m.action == Marker.DELETEALL for m in virtual_markers[-1].markers))
+            time.sleep(.2)
+            count = len(observations)
+            time.sleep(.3)
+            assert len(observations) == count
+            assert contexts[-1].markers and maps[-1].markers
             # Reuse the same frontend/generator, then lose the independent evaluator.
             wait(lambda: evaluation and evaluation[-1]['ready'])
             handle = result(action.send_goal_async(goal))

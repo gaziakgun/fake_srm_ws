@@ -8,7 +8,7 @@ setup(name='vehicle_test_tools', version='0.1.0', packages=['vehicle_test_tools'
                   ('share/vehicle_test_tools/config', glob('config/*.yaml'))],
       install_requires=['setuptools'], zip_safe=True, maintainer='Gazi',
       maintainer_email='todo@todo.com', license='Apache-2.0',
-      description='Isolated shadow-only V2X vehicle test panel and observation generator',
+      description='Shared isolated V2X test panel; shadow and simulated delivery, vehicle interface disabled',
       tests_require=['pytest'], entry_points={'console_scripts': [
           'vehicle_test_backend = vehicle_test_tools.backend:main',
           'vehicle_test_evaluator = vehicle_test_tools.evaluator:main',

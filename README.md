@@ -1,5 +1,9 @@
 # fake_srm_ws
 
+The dedicated **Vehicle Test Panel** is documented in [VEHICLE_TEST_GUIDE.md](VEHICLE_TEST_GUIDE.md), with validated results in [VEHICLE_TEST_RESULTS.md](VEHICLE_TEST_RESULTS.md) and exact dependencies in [deployment/DEPLOYMENT_LOCK.md](deployment/DEPLOYMENT_LOCK.md). It shares one GUI/generator across isolated shadow and simulation-validation profiles; the active closed-course vehicle interface remains disabled.
+
+The workflow below describes the original simulation/test generator.
+
 SIM / TEST tool for `cuip_v2x_emergency_yield`: a ROS 2 (Humble) action server that drives a
 virtual emergency vehicle relative to the live ego pose and publishes fake SRMs (`/v2x/srm`)
 and/or BSMs (`/v2x/bsm`). Not for the vehicle software itself; on the vehicle it runs only on

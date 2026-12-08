@@ -17,8 +17,8 @@ def main():
     parser.add_argument('--domain', type=int, required=True)
     parser.add_argument('--map-bin', required=True)
     args = parser.parse_args()
-    if args.domain not in range(192, 212) or args.domain % 2:
-        parser.error('Only the explicit even fixture domains 192..210 are permitted')
+    if args.domain not in range(180, 216, 2):
+        parser.error('Only the explicit even fixture domains 180..214 are permitted')
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
     os.environ.pop('CYCLONEDDS_URI', None)
     context = rclpy.context.Context()

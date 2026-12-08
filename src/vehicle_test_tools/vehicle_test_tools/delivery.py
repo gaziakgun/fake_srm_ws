@@ -13,6 +13,15 @@ from . import policy as P
 
 MODES = ('shadow', 'simulation-validation', 'active-closed-course')
 FAULTS = ('none', 'packet-loss', 'delayed', 'stale', 'duplicates', 'malformed', 'source-switching')
+REQUIRED_ACTIVE_REVIEWS = (
+    'explicit_operator_authorization', 'dedicated_safety_review',
+    'verified_external_v2x_isolation', 'independent_emergency_stop', 'closed_course_preflight',
+)
+DELIVERY_CONTRACTS = {
+    'shadow': 'isolated_shadow',
+    'simulation-validation': 'isolated_simulated_active_contract',
+    'active-closed-course': 'disabled_vehicle_interface',
+}
 
 
 class OperatingProfile:
@@ -25,13 +34,23 @@ class OperatingProfile:
             from ament_index_python.packages import get_package_share_directory
             root = Path(get_package_share_directory('vehicle_test_tools')) / 'config'
         self.document = yaml.safe_load((root/(mode+'.yaml')).read_text())
-        if self.document['mode'] != mode or self.document['physical_actuation_enabled'] is not False:
+        expected = dict(mode=mode, delivery=DELIVERY_CONTRACTS[mode], physical_actuation_enabled=False)
+        if mode == 'active-closed-course':
+            expected['required_external_reviews'] = list(REQUIRED_ACTIVE_REVIEWS)
+        if (not isinstance(self.document, dict) or self.document != expected
+                or self.document.get('physical_actuation_enabled') is not False):
             raise ValueError('Invalid non-actuating test profile')
         self.srm, self.bsm = (P.SIM_SRM, P.SIM_BSM) if mode == 'simulation-validation' else (P.SRM, P.BSM)
 
     def require_enabled(self):
         if self.mode == 'active-closed-course':
             ActiveVehicleDelivery()
+
+    def create_delivery(self, publishers, fault='none'):
+        """Select a fixed test transport; profile files cannot supply endpoints."""
+        self.require_enabled()
+        delivery = SimulatedActiveDelivery if self.mode == 'simulation-validation' else ShadowDelivery
+        return delivery(publishers, fault)
 
 
 class ActiveVehicleDelivery:

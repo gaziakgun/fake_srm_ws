@@ -1,0 +1,62 @@
+{
+  "test_independent_process_pipel1": {
+    "bsm": {
+      "received": 26,
+      "measured_hz": 9.52231770129109,
+      "travel_m": 39.42736047320818,
+      "source_elapsed_s": 2.628000020980835
+    }
+  },
+  "test_independent_process_pipel11": {
+    "bsm": {
+      "received": 27,
+      "measured_hz": 9.569212619502933,
+      "travel_m": 40.824069469122335,
+      "source_elapsed_s": 2.7209999561309814
+    },
+    "srm": {
+      "received": 27,
+      "measured_hz": 9.569250096362916,
+      "travel_m": 40.824069469122335,
+      "source_elapsed_s": 2.7219998836517334
+    }
+  },
+  "test_independent_process_pipel10": {
+    "bsm": {
+      "received": 26,
+      "measured_hz": 9.508639440447071,
+      "travel_m": 39.491262194069506,
+      "source_elapsed_s": 2.633000135421753
+    }
+  },
+  "test_independent_process_pipel9": {
+    "srm": {
+      "received": 26,
+      "measured_hz": 9.552275756795359,
+      "travel_m": 39.29955703494831,
+      "source_elapsed_s": 2.619999885559082
+    }
+  },
+  "test_independent_process_pipel2": {
+    "bsm": {
+      "received": 26,
+      "measured_hz": 9.49112696009503,
+      "travel_m": 39.555163911458706,
+      "source_elapsed_s": 2.635999917984009
+    },
+    "srm": {
+      "received": 26,
+      "measured_hz": 9.491248503201659,
+      "travel_m": 39.555163911458706,
+      "source_elapsed_s": 2.63700008392334
+    }
+  },
+  "test_independent_process_pipel0": {
+    "srm": {
+      "received": 26,
+      "measured_hz": 9.515114047122477,
+      "travel_m": 39.454746925839146,
+      "source_elapsed_s": 2.629999876022339
+    }
+  }
+}

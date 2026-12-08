@@ -20,6 +20,7 @@ from fake_srm_interfaces.action import SimulateEmergencyApproach
 from . import policy as P
 from .model import Config, PRESETS
 from .backend import LATCHED
+from .delivery import OperatingProfile, MODES
 
 
 class Client:
@@ -51,6 +52,10 @@ class Client:
 
     def start(self, c):
         with self.lock:
+            OperatingProfile(c.operating_mode).require_enabled()
+            c.validate()
+            if time.monotonic()-self.receipt >= 2. or self.status.get('mode') != c.operating_mode:
+                raise ValueError('A fresh backend matching the selected operating profile is required')
             if self.pending or self.handle:
                 raise ValueError('A scenario request is already pending/active')
             if not self.action.server_is_ready():
@@ -131,7 +136,8 @@ class Window(QtWidgets.QWidget):
         layout.addWidget(self.vehicle)
         form = QtWidgets.QFormLayout()
         self.operating_mode = QtWidgets.QComboBox()
-        self.operating_mode.addItems(['shadow', 'simulation-validation', 'active-closed-course'])
+        self.operating_mode.addItems(MODES)
+        self.operating_mode.currentIndexChanged.connect(self.refresh)
         form.addRow('Operating profile (active vehicle interface disabled)', self.operating_mode)
         self.scenario = QtWidgets.QComboBox()
         for name in PRESETS:
@@ -263,8 +269,8 @@ class Window(QtWidgets.QWidget):
             shoulder = self.scenario.currentData() in ('behind_shoulder', 'behind_no_shoulder')
             ready = (connected and s.get('isolation_verified') and s.get('localization_fresh')
                      and s.get('active_route') and s.get('map_available') and not shoulder
-                     and self.operating_mode.currentText() == s.get('mode', 'shadow')
-                     and s.get('mode', 'shadow') != 'active-closed-course'
+                     and self.operating_mode.currentText() == s.get('mode')
+                     and s.get('mode') in ('shadow', 'simulation-validation')
                      and s.get('evaluator', {}).get('ready', False))
             self.start_button.setEnabled(bool(ready and s.get('state') not in ('STARTING', 'VALIDATING', 'RUNNING', 'CANCELLING')))
             self.message.setText(f"{s.get('state','DISCONNECTED')}: {s.get('reason','')} {self.client.message}\n{s.get('isolation_error','')}\nActive vehicle delivery is disabled pending a separate safety review.")

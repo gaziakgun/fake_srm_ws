@@ -1,0 +1,37 @@
+repositories:
+  core/autoware_adapi_msgs:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_adapi_msgs.git
+    version: 6c3faf2311db65dbd37a78904c9b96edad4b3bbd
+  core/autoware_cmake:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_cmake.git
+    version: 0e0794e034fe1b8fea6e3a0bbcb9d9b8cdba03ad
+  core/autoware_core:
+    type: git
+    url: git@github.com:omerdurmus61/cuip_aai_autoware_core.git
+    version: 07e78f23905afcbb1f71c30c3d50b50858cc367c
+  core/autoware_internal_msgs:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_internal_msgs.git
+    version: f5524e501775463f508cdb93fe6aec45e1fb4836
+  core/autoware_lanelet2_extension:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_lanelet2_extension.git
+    version: 5fadbb76b96083685cb36335c3c28d6554392d7e
+  core/autoware_msgs:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_msgs.git
+    version: 588f00df3acca009ea709a74acd6538897eef424
+  core/autoware_utils:
+    type: git
+    url: https://github.com/autowarefoundation/autoware_utils.git
+    version: 10d45b89b9902382c56306cf2677b7db9c0846aa
+  universe/external/tier4_autoware_msgs:
+    type: git
+    url: https://github.com/tier4/tier4_autoware_msgs.git
+    version: b9c385197baf1a2e77f088bea46e7287cd3ec367
+  vehicle/pacifica_vehicle:
+    type: git
+    url: git@github.com:omerdurmus61/cuip_aai_pacifica_vehicle.git
+    version: 052b3347e3292759c8bdf623fc55cbf506c55af4

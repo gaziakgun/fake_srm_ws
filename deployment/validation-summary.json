@@ -1,0 +1,75 @@
+{
+  "revision_policy": "The repository commit containing this manifest; panel-source.sha256 pins source bytes",
+  "accepted_implementation_base": "fd2e3fbed442d3d601cbf37a42f4f51251f4b330",
+  "latest_observation_validation": {
+    "date": "2026-12-08",
+    "scope": "Observation generation only; tests and documentation follow-up",
+    "panel_tests": {
+      "tests": "156",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0",
+      "time": "128.631"
+    },
+    "geometry_motion_formats": 24,
+    "publication_rate_checks_hz": [
+      1,
+      5,
+      10,
+      20,
+      50
+    ],
+    "independent_process_cases": 18,
+    "received_hz": {
+      "target": 10,
+      "minimum": 9.49112696009503,
+      "maximum": 9.569250096362916
+    },
+    "cancellation": "Action canceled; no subsequent observations; synthetic markers deleted in both isolated profiles",
+    "runtime_behavior_changed": false,
+    "automated_simulation_panel_changed": false,
+    "algorithm_changed": false,
+    "production_profiles_changed": false,
+    "freeze_refs_changed": false,
+    "physical_delivery_enabled": false,
+    "deployed": false,
+    "pushed": false
+  },
+  "portable_evidence_directory": "deployment/observation-validation",
+  "previous_fidelity_validation": {
+    "implementation_commit": "fd2e3fbed442d3d601cbf37a42f4f51251f4b330",
+    "results": {
+      "vehicle_panel": {
+        "passed": 90,
+        "failed": 0,
+        "evidence": "vehicle_final.xml"
+      },
+      "original_generator_and_panel": {
+        "passed": 107,
+        "failed": 0,
+        "evidence": "original_panel_generator.xml"
+      },
+      "algorithm": {
+        "passed": 1841,
+        "failed": 0,
+        "runs": [
+          1832,
+          9
+        ],
+        "note": "Interrupted run plus nine remaining cases; exact unique IDs equal the 1841 collected cases.",
+        "evidence": [
+          "algorithm.xml",
+          "algorithm_remaining.xml"
+        ]
+      }
+    },
+    "total_passed": 2038,
+    "installed_launch": "PASS: separate backend/evaluator processes and missing-input lock",
+    "active_profile": "PASS: refusal before process creation",
+    "rviz": "PASS: configuration starts under virtual display",
+    "physical_vehicle_test": false,
+    "pushed": false,
+    "deployed": false,
+    "evidence_directory": "/home/gazi/v2x_emergency_ws/validation/vehicle_test_fidelity_20261207"
+  }
+}

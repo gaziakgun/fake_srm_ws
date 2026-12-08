@@ -128,11 +128,14 @@ def diagnose(ingress, inspector, live_domain, shadow_domain, configuration=None,
                   [{'compatibility': v[0].name, 'reason': v[1]} for v in pairs],
                   warning=bool(pairs) and any(v[0] == QoSCompatibility.WARNING for v in pairs))
         evaluation = inspector.received.get(P.EVALUATION, {})
+        backend = inspector.received.get(P.STATUS, {})
         check('evaluator_ready', evaluation.get('ready') is True, evaluation.get('error', 'No evaluator report'))
-        check('operating_profile', evaluation.get('mode') == mode, evaluation.get('mode'))
+        check('operating_profile', evaluation.get('mode') == backend.get('mode') == mode,
+              dict(requested=mode, backend=backend.get('mode'), evaluator=evaluation.get('mode')))
         if configuration:
-            check('configuration_match', evaluation.get('configuration') == configuration.report(),
-                  dict(expected=configuration.report(), observed=evaluation.get('configuration')))
+            check('configuration_match', evaluation.get('configuration') == backend.get('configuration') == configuration.report(),
+                  dict(expected=configuration.report(), backend=backend.get('configuration'),
+                       evaluator=evaluation.get('configuration')))
     if configuration:
         check('production_configuration_loaded', bool(configuration.path), configuration.report(), warning=True)
         unsupported = configuration.report()['unsupported']

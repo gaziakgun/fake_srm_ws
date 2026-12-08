@@ -1,0 +1,16 @@
+........................................................................ [ 46%]
+........................................................................ [ 92%]
+............                                                             [100%]
+=============================== warnings summary ===============================
+test/test_ros_e2e.py::test_independent_process_pipeline_and_faults[srm-none-shadow]
+  Warning: to-Python converter for std::vector<lanelet::ConstLineString3d, std::allocator<lanelet::ConstLineString3d> > already registered; second conversion method ignored.
+
+test/test_ros_e2e.py::test_independent_process_pipeline_and_faults[srm-none-shadow]
+  Warning: to-Python converter for std::vector<lanelet::ConstPolygon3d, std::allocator<lanelet::ConstPolygon3d> > already registered; second conversion method ignored.
+
+test/test_ros_e2e.py::test_independent_process_pipeline_and_faults[srm-none-shadow]
+  Warning: to-Python converter for std::vector<lanelet::ConstLanelet, std::allocator<lanelet::ConstLanelet> > already registered; second conversion method ignored.
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+- generated xml file: /home/gazi/v2x_emergency_ws/validation/vehicle_observation_only_20261208/panel.xml -
+156 passed, 3 warnings in 128.63s (0:02:08)

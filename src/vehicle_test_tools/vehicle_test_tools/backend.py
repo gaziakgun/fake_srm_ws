@@ -31,7 +31,7 @@ from fake_srm_generator.projection import TmercProjection
 from . import policy as P
 from .model import ACTIVE, Config, Ego, Engine, World, diagnostic_json
 from .configuration import AlgorithmConfiguration
-from .delivery import OperatingProfile, ShadowDelivery, SimulatedActiveDelivery, MODES, FAULTS
+from .delivery import OperatingProfile, ShadowDelivery, FAULTS
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -168,11 +168,12 @@ class Ingress(Node):
 
 class Backend(Node):
     def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none'):
+        # Refuse disabled/tampered profiles before Node creates any ROS endpoints.
+        self.profile = OperatingProfile(mode)
+        self.profile.require_enabled()
         super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self.ingress = ingress
-        self.profile = OperatingProfile(mode)
-        self.profile.require_enabled()
         self.configuration = configuration or AlgorithmConfiguration()
         self.require_evaluator = require_evaluator
         self.evaluation, self.evaluation_receipt = {}, -math.inf
@@ -184,9 +185,9 @@ class Backend(Node):
         self.engine = Engine(self.publish_sample, self.clear_markers, log_root=log_root)
         self.srm = self.create_publisher(String, self.profile.srm, ShadowDelivery.qos())
         self.bsm = self.create_publisher(String, self.profile.bsm, ShadowDelivery.qos())
-        delivery = SimulatedActiveDelivery if mode == 'simulation-validation' else ShadowDelivery
-        self.delivery = delivery({'srm': lambda text: self.srm.publish(String(data=text)),
-                                  'bsm': lambda text: self.bsm.publish(String(data=text))}, fault_profile)
+        self.delivery = self.profile.create_delivery(
+            {'srm': lambda text: self.srm.publish(String(data=text)),
+             'bsm': lambda text: self.bsm.publish(String(data=text))}, fault_profile)
         self.create_timer(.01, self.flush_delivery, callback_group=self.cb)
         self.markers = self.create_publisher(MarkerArray, P.MARKERS, LATCHED)
         self.map_markers = self.create_publisher(MarkerArray, P.MAP_MARKERS, LATCHED)
@@ -354,8 +355,10 @@ class Backend(Node):
 
     def evaluate_shadow(self, _messages, _world, _ego, mono, _utc):
         # No generator messages enter an evaluator here. Only ROS-delivered status.
-        if self.require_evaluator and (mono-self.evaluation_receipt > 1. or not self.evaluation.get('ready')):
-            raise ValueError('Independent ROS evaluator disconnected or no longer ready')
+        if self.require_evaluator and (mono-self.evaluation_receipt > 1. or not self.evaluation.get('ready')
+                or self.evaluation.get('mode') != self.profile.mode
+                or self.evaluation.get('configuration') != self.configuration.report()):
+            raise ValueError('Independent ROS evaluator disconnected, not ready, or profile/configuration differs')
         result = dict(self.evaluation.get('algorithm') or {}) if self.evaluation.get('session') == self.session else {}
         result['message_path'] = 'independent ROS node; subscriptions only'
         result['evaluation_age_s'] = mono-self.evaluation_receipt
