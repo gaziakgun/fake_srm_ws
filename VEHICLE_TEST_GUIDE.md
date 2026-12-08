@@ -5,6 +5,11 @@ reader, visualization and logging serve every implemented test profile. No panel
 component initializes localization, changes routes, engages Autoware, requests a
 stop, releases a hold, or sends velocity/steering commands.
 
+The next connection to an independently running yield node is described in
+[the minimal observation delivery design](deployment/OBSERVATION_DELIVERY_DESIGN.md).
+It is a transport-only proposal; simulator forwarding and vehicle delivery are not
+implemented or enabled by these startup commands.
+
 ## Observation-only controls and scenario behavior
 
 The existing `vehicle_test_tools` panel already implements the observation-only
