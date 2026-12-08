@@ -167,14 +167,22 @@ class Ingress(Node):
 
 
 class Backend(Node):
-    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none'):
+    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none', simulator_station_id=None):
         # Refuse disabled/tampered profiles before Node creates any ROS endpoints.
         self.profile = OperatingProfile(mode)
         self.profile.require_enabled()
+        self.configuration = configuration or AlgorithmConfiguration()
+        if simulator_station_id is not None:
+            from .simulator_delivery import validate_domains, station_id
+            validate_domains(ingress.context.get_domain_id(), context.get_domain_id())
+            station_id(simulator_station_id)
+            if simulator_station_id not in self.configuration.p['monitored_station_ids']:
+                raise ValueError('Simulator configuration must explicitly allow the bound station ID')
+            if mode != 'simulation-validation' or fault_profile != 'none':
+                raise ValueError('Simulator delivery requires simulation-validation and fault_profile=none')
         super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self.ingress = ingress
-        self.configuration = configuration or AlgorithmConfiguration()
         self.require_evaluator = require_evaluator
         self.evaluation, self.evaluation_receipt = {}, -math.inf
         self.session, self.started_utc = None, None
@@ -207,6 +215,10 @@ class Backend(Node):
         self.shutting_down = False
         self.prepared = None
         self.shadow_algorithm = None
+        self.simulator_delivery = None
+        if simulator_station_id is not None:
+            from .simulator_delivery import SimulatorDelivery
+            self.simulator_delivery = SimulatorDelivery(self, ingress.context, simulator_station_id)
 
     def create_publisher(self, kind, topic, *args, **kwargs):
         if topic not in ('/parameter_events', P.SRM, P.BSM, P.SIM_SRM, P.SIM_BSM, P.MARKERS, P.STATUS, P.CONTEXT_MARKERS, P.MAP_MARKERS, *P.SHADOW_LIVE.values()):
@@ -234,6 +246,8 @@ class Backend(Node):
             error = 'Live ingress unexpectedly has an outbound endpoint'
         if self.context.get_domain_id() == self.ingress.context.get_domain_id():
             error = 'Live/shadow contexts share a DDS domain'
+        if self.simulator_delivery:
+            error = error or self.simulator_delivery.check()
         self.engine.isolation_error = error
         self.graph_ok_time = time.monotonic()
         return error
@@ -275,6 +289,8 @@ class Backend(Node):
                 self.verify_isolation()
                 ego, world, _, _, _ = self.ingress.snapshot()
                 config = self.config(request)
+                if self.simulator_delivery and config.station_id != self.simulator_delivery.station:
+                    raise ValueError('Scenario station ID differs from simulator delivery binding')
                 if not self.configuration.permits(config.station_id):
                     raise ValueError('Production monitored_station_ids excludes the reserved test station; explicit allow_test_stations is required')
                 if self.require_evaluator and (time.monotonic()-self.evaluation_receipt > 1. or not self.evaluation.get('ready')
@@ -467,6 +483,7 @@ class Backend(Node):
             lanes = world.graph.matching_lanes(ego.x, ego.y, ego.yaw) if world and ego and fresh else []
             current_lanelet = lanes[0][1] if lanes else None
             state = dict(session=self.session, started_utc=self.started_utc,
+                simulator_delivery=self.simulator_delivery.report() if self.simulator_delivery else None,
                 evaluator=self.evaluation, evaluator_age_s=now-self.evaluation_receipt,
                 configuration=self.configuration.report(),
                 current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode=self.profile.mode,
@@ -501,9 +518,20 @@ def arguments(argv=None):
     parser.add_argument('--params-file')
     parser.add_argument('--config-node', default='/emergency_yield')
     parser.add_argument('--allow-test-stations', action='store_true')
+    parser.add_argument('--simulator-delivery', action='store_true')
+    parser.add_argument('--station-id', type=lambda value: int(value, 0))
     result = parser.parse_args(argv)
     OperatingProfile(result.mode).require_enabled()
     P.domains(result.live_domain, result.shadow_domain, result.mode)
+    if result.simulator_delivery:
+        from .simulator_delivery import station_id
+        station_id(result.station_id)
+        if result.mode != 'simulation-validation' or result.fault_profile != 'none':
+            raise ValueError('Simulator delivery requires simulation-validation and fault_profile=none')
+        if min(result.live_domain, result.shadow_domain) < 128:
+            raise ValueError('Simulator delivery requires reserved test domains in [128,232]')
+    elif result.station_id is not None:
+        raise ValueError('--station-id on backend requires --simulator-delivery')
     return result
 
 
@@ -527,8 +555,11 @@ def main(argv=None):
         ingress = Ingress(live)
         backend = Backend(shadow, ingress, options.log_root,
                           AlgorithmConfiguration(options.params_file, options.config_node, options.allow_test_stations),
-                          mode=options.mode, fault_profile=options.fault_profile)
+                          mode=options.mode, fault_profile=options.fault_profile,
+                          simulator_station_id=options.station_id if options.simulator_delivery else None)
         ex_live.add_node(ingress)
+        if backend.simulator_delivery:
+            ex_live.add_node(backend.simulator_delivery.sink)
         ex_shadow.add_node(backend)
         for executor in (ex_live, ex_shadow):
             thread = threading.Thread(target=executor.spin, daemon=True)
@@ -547,6 +578,8 @@ def main(argv=None):
         for node in (backend, ingress):
             if node:
                 node.destroy_node()
+        if backend and backend.simulator_delivery:
+            backend.simulator_delivery.sink.destroy_node()
         for context in (shadow, live):
             if context.ok():
                 context.shutdown()

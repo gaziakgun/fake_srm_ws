@@ -1,0 +1,36 @@
+# Isolated planning simulator ONLY. Independently launch the existing yield node.
+# No production vehicle profile is modified. Actions default off; the independent
+# simulator operator can enable simulated yield actions through its normal launch.
+/**:
+  ros__parameters:
+    use_sim_time: false
+    execute_actions: false
+    srm_topic: /v2x_vehicle_test/integration/observations/srm
+    bsm_topic: /v2x_vehicle_test/integration/observations/bsm
+    station_id: 4026531841
+    monitored_station_ids: [4026531841]
+    ev_classifier.enabled: true
+    input.bsm.enabled: true
+    input.srm.enabled: true
+    input.primary: bsm
+    input.fallback_after_s: 0.5
+    srm_time_source: auto
+    max_srm_age_s: 1.0
+    max_future_skew_s: 0.2
+    host_clock_check: assume_synced  # localhost wall-clock simulator only
+    trigger_mode: time
+    trigger_time_in_lane_s: 15.0
+    max_trigger_distance_m: 1500.0
+    control_update_rate_hz: 10.0
+    native_pull_over.enabled: false
+    native_pull_over.dry_run: true
+    native_pull_over.route_actions_enabled: false
+    pullover.enabled: false
+    pullover.oncoming_enabled: false
+    pull_over.enabled: false
+    move_over.enabled: false
+    oncoming.enabled: false
+    oncoming.right_bias_enabled: false
+    crossing.enabled: false
+    multilane.enabled: false
+    watchdog.enabled: true

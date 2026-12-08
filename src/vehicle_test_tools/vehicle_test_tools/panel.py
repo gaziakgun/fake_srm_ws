@@ -24,7 +24,9 @@ from .delivery import OperatingProfile, MODES
 
 
 class Client:
-    def __init__(self, domain):
+    def __init__(self, domain, station=None):
+        from .simulator_delivery import station_id
+        chosen_station = station_id(station) if station is not None else 4026531840+secrets.randbelow(268435456)
         self.context = Context()
         self.context.init(args=[], domain_id=domain)
         self.node = Node('vehicle_test_panel', context=self.context, enable_rosout=False,
@@ -32,7 +34,7 @@ class Client:
         self.action = ActionClient(self.node, SimulateEmergencyApproach, P.ACTION)
         self.clear_client = self.node.create_client(Trigger, P.CLEAR)
         self.lease_pub = self.node.create_publisher(String, P.LEASE, 10)
-        self.station = 4026531840+secrets.randbelow(268435456)
+        self.station = chosen_station
         self.lock = threading.RLock()
         self.status, self.receipt, self.handle, self.pending = {}, -float('inf'), None, False
         self.message, self.closing, self.cancel_pending = '', False, False
@@ -291,12 +293,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--live-domain', type=int, default=0)
     parser.add_argument('--shadow-domain', type=int, default=191)
+    parser.add_argument('--station-id', type=lambda value: int(value, 0), default=None)
     args = parser.parse_args(argv)
     P.domains(args.live_domain, args.shadow_domain)
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
     os.environ.pop('CYCLONEDDS_URI', None)
     app = QtWidgets.QApplication([sys.argv[0]])
-    client = Client(args.shadow_domain)
+    client = Client(args.shadow_domain, args.station_id)
     window = Window(client)
     window.show()
     try:
