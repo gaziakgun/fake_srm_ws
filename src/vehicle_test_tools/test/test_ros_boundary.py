@@ -21,7 +21,7 @@ def test_real_action_lifecycle_and_no_production_outputs(world):
     from std_srvs.srv import Trigger
     from visualization_msgs.msg import MarkerArray, Marker
     from fake_srm_interfaces.action import SimulateEmergencyApproach
-    from vehicle_test_tools.backend import Backend, Ingress, LATCHED
+    from vehicle_test_tools.backend import Backend, Ingress, LATCHED, BEST_EFFORT
     from vehicle_test_tools import policy as P
 
     live, shadow = Context(), Context()
@@ -32,7 +32,7 @@ def test_real_action_lifecycle_and_no_production_outputs(world):
     try:
         ingress = Ingress(live)
         fixture = Node('vehicle_test_fixture', context=live, enable_rosout=False)
-        backend = Backend(shadow, ingress)
+        backend = Backend(shadow, ingress, require_evaluator=False)
         panel = Node('vehicle_test_panel', context=shadow, enable_rosout=False)
         nodes = [ingress, fixture, backend, panel]
         odom = fixture.create_publisher(Odometry, P.LIVE['odom'], 10)
@@ -50,8 +50,8 @@ def test_real_action_lifecycle_and_no_production_outputs(world):
         with ingress.lock:
             ingress.world, ingress.graph = world, world.graph  # deterministic decoded live-map fixture
         observations, markers, statuses, forbidden = [], [], [], []
-        panel.create_subscription(String, P.SRM, lambda m: observations.append(('srm', time.monotonic(), m.data)), 10)
-        panel.create_subscription(String, P.BSM, lambda m: observations.append(('bsm', time.monotonic(), m.data)), 10)
+        panel.create_subscription(String, P.SRM, lambda m: observations.append(('srm', time.monotonic(), m.data)), BEST_EFFORT)
+        panel.create_subscription(String, P.BSM, lambda m: observations.append(('bsm', time.monotonic(), m.data)), BEST_EFFORT)
         panel.create_subscription(MarkerArray, P.MARKERS, lambda m: markers.append(m), LATCHED)
         panel.create_subscription(String, P.STATUS, lambda m: statuses.append(json.loads(m.data)), LATCHED)
         for topic in ['/initialpose', '/v2x/srm', '/v2x/bsm', '/control/command/control_cmd',
@@ -161,7 +161,7 @@ def test_real_action_lifecycle_and_no_production_outputs(world):
         assert not forbidden
         assert not list(ingress.publishers) and not list(ingress.clients) and not list(ingress.services)
         assert not list(backend.clients)
-        assert all(p.topic_name in [P.SRM, P.BSM, P.MARKERS, P.STATUS, '/parameter_events'] for p in backend.publishers)
+        assert all(p.topic_name in [P.SRM, P.BSM, P.MARKERS, P.STATUS, P.CONTEXT_MARKERS, P.MAP_MARKERS, *P.SHADOW_LIVE.values(), '/parameter_events'] for p in backend.publishers)
         live_outputs = []
         for topic, _ in fixture.get_topic_names_and_types():
             for info in fixture.get_publishers_info_by_topic(topic):

@@ -30,7 +30,8 @@ from fake_srm_interfaces.action import SimulateEmergencyApproach
 from fake_srm_generator.projection import TmercProjection
 from . import policy as P
 from .model import ACTIVE, Config, Ego, Engine, World, diagnostic_json
-from .shadow import ShadowAlgorithm
+from .configuration import AlgorithmConfiguration
+from .delivery import OperatingProfile, ShadowDelivery, SimulatedActiveDelivery, MODES, FAULTS
 
 LATCHED = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -39,9 +40,12 @@ BEST_EFFORT = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 class Ingress(Node):
     """No service clients/servers or publishers survive initialization on the live domain."""
-    def __init__(self, context):
+    def __init__(self, context, shadow=False, diagnostic=False):
+        self.topics = P.SHADOW_LIVE if shadow else P.LIVE
+        self.raw = {}
+        self.odom_copy = None
         self._booting = True
-        super().__init__('vehicle_test_live_reader', context=context, enable_rosout=False,
+        super().__init__('vehicle_test_evaluator' if shadow else 'vehicle_test_preflight_live_reader' if diagnostic else 'vehicle_test_live_reader', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self._booting = False
         # rclpy unconditionally creates a parameter-event publisher. Remove it.
@@ -52,14 +56,14 @@ class Ingress(Node):
         self.ego, self.world, self.map_msg, self.route_msg, self.projector = None, None, None, None, None
         self.graph, self.version, self.error = None, 0, ''
         self.observed, self.receipts = {}, {}
-        self.create_subscription(Odometry, P.LIVE['odom'], self.on_odom, BEST_EFFORT)
-        self.create_subscription(LaneletRoute, P.LIVE['route'], self.on_route, LATCHED)
-        self.create_subscription(LaneletMapBin, P.LIVE['map'], self.on_map, LATCHED)
-        self.create_subscription(MapProjectorInfo, P.LIVE['projector'], self.on_projector, LATCHED)
+        self.create_subscription(Odometry, self.topics['odom'], self.on_odom, BEST_EFFORT)
+        self.create_subscription(LaneletRoute, self.topics['route'], self.on_route, LATCHED)
+        self.create_subscription(LaneletMapBin, self.topics['map'], self.on_map, LATCHED)
+        self.create_subscription(MapProjectorInfo, self.topics['projector'], self.on_projector, LATCHED)
         for key, kind, qos in [('operation_mode', OperationModeState, LATCHED),
                 ('algorithm', String, 10), ('heartbeat', String, 10), ('watchdog', String, LATCHED),
                 ('velocity_limit', VelocityLimit, LATCHED), ('lateral_offset', LateralOffset, 10),
-                ('planning_factors', PlanningFactorArray, 10)]:
+                ('planning_factors', PlanningFactorArray, 10)] if not shadow else []:
             self.create_subscription(kind, P.LIVE[key], lambda msg, k=key: self.on_monitor(k, msg), qos)
 
     def create_publisher(self, kind, topic, *args, **kwargs):
@@ -74,7 +78,7 @@ class Ingress(Node):
         raise PermissionError('Live ingress cannot expose services')
 
     def create_subscription(self, kind, topic, *args, **kwargs):
-        if topic not in P.LIVE.values():
+        if topic not in self.topics.values():
             raise PermissionError('Live subscription is not on the fixed read-only allowlist')
         return super().create_subscription(kind, topic, *args, **kwargs)
 
@@ -87,6 +91,9 @@ class Ingress(Node):
             self.receipts[key] = time.monotonic()
 
     def on_odom(self, msg):
+        self.raw['odom'] = msg
+        if self.odom_copy is not None:
+            self.odom_copy(msg)  # fixed shadow-context publisher, never a live-domain endpoint
         q, p, v = msg.pose.pose.orientation, msg.pose.pose.position, msg.twist.twist.linear
         norm = q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w
         now = time.monotonic()
@@ -106,12 +113,14 @@ class Ingress(Node):
         if self.graph and self.route_msg and self.projector:
             ids = [s.preferred_primitive.id for s in self.route_msg.segments]
             self.world = World(self.graph, ids, self.projector)
+            self.world.alternatives = [[p.id for p in s.primitives] for s in self.route_msg.segments]
             self.world.version = self.version
         else:
             self.world = None
 
     def on_route(self, msg):
         with self.lock:
+            self.raw['route'] = msg
             if self.route_msg is not None and msg == self.route_msg:
                 return
             self.route_msg = msg if msg.header.frame_id == 'map' else None
@@ -119,6 +128,7 @@ class Ingress(Node):
 
     def on_projector(self, msg):
         with self.lock:
+            self.raw['projector'] = msg
             try:
                 candidate = TmercProjection.from_msg(msg)
                 if self.projector and candidate.describe() == self.projector.describe():
@@ -130,6 +140,7 @@ class Ingress(Node):
 
     def on_map(self, msg):
         with self.lock:
+            self.raw['map'] = msg
             if self.map_msg is not None and msg == self.map_msg:
                 return
             self.map_msg = msg
@@ -156,16 +167,34 @@ class Ingress(Node):
 
 
 class Backend(Node):
-    def __init__(self, context, ingress, log_root=None):
+    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none'):
         super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self.ingress = ingress
+        self.profile = OperatingProfile(mode)
+        self.profile.require_enabled()
+        self.configuration = configuration or AlgorithmConfiguration()
+        self.require_evaluator = require_evaluator
+        self.evaluation, self.evaluation_receipt = {}, -math.inf
+        self.session, self.started_utc = None, None
+        self.context_version = None
+        self.last_copies = {}
         self.lock = threading.RLock()
         self.cb = ReentrantCallbackGroup()
         self.engine = Engine(self.publish_sample, self.clear_markers, log_root=log_root)
-        self.srm = self.create_publisher(String, P.SRM, 10)
-        self.bsm = self.create_publisher(String, P.BSM, 10)
+        self.srm = self.create_publisher(String, self.profile.srm, ShadowDelivery.qos())
+        self.bsm = self.create_publisher(String, self.profile.bsm, ShadowDelivery.qos())
+        delivery = SimulatedActiveDelivery if mode == 'simulation-validation' else ShadowDelivery
+        self.delivery = delivery({'srm': lambda text: self.srm.publish(String(data=text)),
+                                  'bsm': lambda text: self.bsm.publish(String(data=text))}, fault_profile)
+        self.create_timer(.01, self.flush_delivery, callback_group=self.cb)
         self.markers = self.create_publisher(MarkerArray, P.MARKERS, LATCHED)
+        self.map_markers = self.create_publisher(MarkerArray, P.MAP_MARKERS, LATCHED)
+        self.context_markers = self.create_publisher(MarkerArray, P.CONTEXT_MARKERS, LATCHED)
+        self.copies = {k: self.create_publisher(t, P.SHADOW_LIVE[k], BEST_EFFORT if k == 'odom' else LATCHED)
+                       for k, t in [('odom', Odometry), ('map', LaneletMapBin), ('route', LaneletRoute), ('projector', MapProjectorInfo)]}
+        self.ingress.odom_copy = self.copies['odom'].publish
+        self.create_subscription(String, P.EVALUATION, self.on_evaluation, LATCHED, callback_group=self.cb)
         self.status_pub = self.create_publisher(String, P.STATUS, LATCHED)
         self.create_subscription(String, P.LEASE, self.on_lease, 10, callback_group=self.cb)
         self.create_service(Trigger, P.CLEAR, self.on_clear, callback_group=self.cb)
@@ -179,7 +208,7 @@ class Backend(Node):
         self.shadow_algorithm = None
 
     def create_publisher(self, kind, topic, *args, **kwargs):
-        if topic not in ('/parameter_events', P.SRM, P.BSM, P.MARKERS, P.STATUS):
+        if topic not in ('/parameter_events', P.SRM, P.BSM, P.SIM_SRM, P.SIM_BSM, P.MARKERS, P.STATUS, P.CONTEXT_MARKERS, P.MAP_MARKERS, *P.SHADOW_LIVE.values()):
             raise PermissionError('Shadow backend publisher is outside fixed allowlist')
         return super().create_publisher(kind, topic, *args, **kwargs)
 
@@ -235,7 +264,7 @@ class Backend(Node):
             lateral_m=g.lateral_offset_m, rate_hz=g.publish_rate_hz, duration_s=g.max_duration_s,
             pass_m=g.pass_distance_m, accuracy_m=g.bsm_accuracy_m, response_type=g.response_type,
             siren=not g.siren_off, output_format=g.output_format, target_lanelet=g.path_lanelets,
-            station_id=g.requestor_id)
+            station_id=g.requestor_id, operating_mode=self.profile.mode)
 
     def goal(self, request):
         with self.lock:
@@ -244,9 +273,23 @@ class Backend(Node):
             try:
                 self.verify_isolation()
                 ego, world, _, _, _ = self.ingress.snapshot()
-                self.prepared = self.engine.prepare(self.config(request), world, ego, time.monotonic())
-                self.shadow_algorithm = ShadowAlgorithm()
+                config = self.config(request)
+                if not self.configuration.permits(config.station_id):
+                    raise ValueError('Production monitored_station_ids excludes the reserved test station; explicit allow_test_stations is required')
+                if self.require_evaluator and (time.monotonic()-self.evaluation_receipt > 1. or not self.evaluation.get('ready')
+                        or self.evaluation.get('configuration', {}) != self.configuration.report()
+                        or self.evaluation.get('mode') != self.profile.mode):
+                    raise ValueError('Independent ROS evaluator unavailable, not ready, or configuration differs')
+                self.prepared = self.engine.prepare(config, world, ego, time.monotonic())
+                import uuid
+                self.session, self.started_utc = uuid.uuid4().hex, time.time()
+                if self.engine.recorder:
+                    self.engine.recorder.write(dict(event='deployment_context', session=self.session,
+                        configuration=self.configuration.report(), profile=self.profile.document,
+                        fault_profile=self.delivery.fault, live_domain=self.ingress.context.get_domain_id(),
+                        shadow_domain=self.context.get_domain_id()))
                 self.engine.evaluate = self.evaluate_shadow
+                self.status()
                 return GoalResponse.ACCEPT
             except Exception as exc:
                 self.engine.finish(str(exc), error=True)
@@ -264,7 +307,12 @@ class Backend(Node):
                         self.engine.finish('Required map/route/projector is no longer available', error=True)
                     if time.monotonic()-self.graph_ok_time > .5:
                         self.verify_isolation()
-                    sample = self.engine.tick(ego, time.monotonic(), time.time())
+                    if self.require_evaluator and self.evaluation.get('session') != self.session:
+                        if time.monotonic()-self.engine.t0 > 2.:
+                            self.engine.finish('Evaluator session acknowledgement timed out', error=True)
+                        sample = None
+                    else:
+                        sample = self.engine.tick(ego, time.monotonic(), time.time())
                     if self.engine.state not in ACTIVE:
                         break
                     if sample:
@@ -299,15 +347,40 @@ class Backend(Node):
                 handle.abort()
             return SimulateEmergencyApproach.Result(success=False, message=str(exc))
 
-    def evaluate_shadow(self, messages, world, ego, mono, utc):
-        result = self.shadow_algorithm(messages, world, ego, mono, utc)
-        _, _, observed, receipts, _ = self.ingress.snapshot()
-        result['production_monitor_read_only'] = observed
-        result['production_monitor_age_s'] = {k: mono-t for k, t in receipts.items()}
-        result['shadow_heartbeat'] = {'mode': self.engine.state.lower(), 'age_s': 0.}
+    def on_evaluation(self, msg):
+        with self.lock:
+            self.evaluation = json.loads(msg.data)
+            self.evaluation_receipt = time.monotonic()
+
+    def evaluate_shadow(self, _messages, _world, _ego, mono, _utc):
+        # No generator messages enter an evaluator here. Only ROS-delivered status.
+        if self.require_evaluator and (mono-self.evaluation_receipt > 1. or not self.evaluation.get('ready')):
+            raise ValueError('Independent ROS evaluator disconnected or no longer ready')
+        result = dict(self.evaluation.get('algorithm') or {}) if self.evaluation.get('session') == self.session else {}
+        result['message_path'] = 'independent ROS node; subscriptions only'
+        result['evaluation_age_s'] = mono-self.evaluation_receipt
         return result
 
+    def publish_context(self, ego, world):
+        try:
+            if ego:
+                ego.validate(time.monotonic())
+        except ValueError:
+            ego = None
+        from .visualization import context_markers, map_markers
+        with self.ingress.lock:
+            for key, msg in self.ingress.raw.items():
+                if key != 'odom' and self.last_copies.get(key) is not msg:
+                    self.copies[key].publish(msg)
+                    self.last_copies[key] = msg
+        version = (id(world), world.version) if world else None
+        if version != self.context_version:
+            self.map_markers.publish(map_markers(world, self.get_clock().now().to_msg(), ego.z if ego else 0.))
+            self.context_version = version
+        self.context_markers.publish(context_markers(world, ego, self.get_clock().now().to_msg()))
+
     def clear_markers(self):
+        self.delivery.clear()
         self.shadow_algorithm = None  # discard this scenario's pure test tracks; production holds are untouched
         self.markers.publish(MarkerArray(markers=[Marker(action=Marker.DELETEALL)]))
 
@@ -320,10 +393,16 @@ class Backend(Node):
                 response.success, response.message = True, 'Only test visualization was cleared'
         return response
 
+    def flush_delivery(self):
+        with self.lock:
+            if self.engine.state in ACTIVE:
+                self.delivery.flush(time.monotonic())
+            else:
+                self.delivery.clear()
+
     def publish_sample(self, messages, sample):
         # Fixed publishers in the isolated context; never forward to the live context.
-        for key, value in messages.items():
-            (self.srm if key == 'srm' else self.bsm).publish(String(data=json.dumps(value, allow_nan=False)))
+        self.delivery.send(messages, sample, time.monotonic())
         array = MarkerArray()
         vehicle = Marker()
         vehicle.header.frame_id = 'map'
@@ -374,6 +453,7 @@ class Backend(Node):
         with self.lock:
             self.verify_isolation()
             ego, world, observed, receipts, error = self.ingress.snapshot()
+            self.publish_context(ego, world)
             now = time.monotonic()
             fresh = ego is not None
             try:
@@ -383,7 +463,11 @@ class Backend(Node):
                 fresh = False
             lanes = world.graph.matching_lanes(ego.x, ego.y, ego.yaw) if world and ego and fresh else []
             current_lanelet = lanes[0][1] if lanes else None
-            state = dict(current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode='shadow',
+            state = dict(session=self.session, started_utc=self.started_utc,
+                evaluator=self.evaluation, evaluator_age_s=now-self.evaluation_receipt,
+                configuration=self.configuration.report(),
+                current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode=self.profile.mode,
+                deployment_profile=self.profile.document, transport_fault=self.delivery.fault, transport_counts=self.delivery.counts,
                 isolation_verified=not self.engine.isolation_error, isolation_error=self.engine.isolation_error,
                 live_domain=self.ingress.context.get_domain_id(), shadow_domain=self.context.get_domain_id(),
                 localization_fresh=fresh, ego=asdict(ego) if ego else None,
@@ -409,8 +493,13 @@ def arguments(argv=None):
     parser.add_argument('--live-domain', type=int, default=0)
     parser.add_argument('--shadow-domain', type=int, default=191)
     parser.add_argument('--mode', default='shadow')
+    parser.add_argument('--fault-profile', default='none', choices=FAULTS)
     parser.add_argument('--log-root', default=None)
+    parser.add_argument('--params-file')
+    parser.add_argument('--config-node', default='/emergency_yield')
+    parser.add_argument('--allow-test-stations', action='store_true')
     result = parser.parse_args(argv)
+    OperatingProfile(result.mode).require_enabled()
     P.domains(result.live_domain, result.shadow_domain, result.mode)
     return result
 
@@ -433,7 +522,9 @@ def main(argv=None):
     old = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         ingress = Ingress(live)
-        backend = Backend(shadow, ingress, options.log_root)
+        backend = Backend(shadow, ingress, options.log_root,
+                          AlgorithmConfiguration(options.params_file, options.config_node, options.allow_test_stations),
+                          mode=options.mode, fault_profile=options.fault_profile)
         ex_live.add_node(ingress)
         ex_shadow.add_node(backend)
         for executor in (ex_live, ex_shadow):

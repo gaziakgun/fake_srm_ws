@@ -1,0 +1,3 @@
+mode: shadow
+delivery: isolated_shadow
+physical_actuation_enabled: false

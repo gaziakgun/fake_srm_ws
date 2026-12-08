@@ -46,8 +46,8 @@ class Config:
     operating_mode: str = 'shadow'
 
     def validate(self):
-        if self.operating_mode != 'shadow':
-            raise ValueError('Only shadow mode is allowed')
+        if self.operating_mode not in ('shadow', 'simulation-validation'):
+            raise ValueError('Only isolated shadow and simulation-validation modes are enabled')
         if self.scenario not in PRESETS:
             raise ValueError('Unknown scenario')
         if self.path_source != 'lanelet':
@@ -92,7 +92,7 @@ class Ego:
         if self.frame != 'map' or self.speed < 0:
             raise ValueError('Ego must have a map-frame pose and nonnegative speed')
         if not 0 <= now-self.receipt <= .5 or not -.2 <= self.stamp_age_s <= 1.:
-            raise ValueError('Missing or stale localization')
+            raise ValueError(f'Missing or stale localization (receipt_age={now-self.receipt:.3f}s, stamp_age={self.stamp_age_s:.3f}s)')
 
 
 class World:

@@ -11,6 +11,24 @@ Visualization Manager:
       Plane Cell Count: 100
       Reference Frame: <Fixed Frame>
     - Class: rviz_default_plugins/MarkerArray
+      Name: LIVE LANELET MAP AND ACTIVE ROUTE
+      Enabled: true
+      Topic:
+        Value: /v2x_vehicle_test/map_markers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: LIVE EGO POSE
+      Enabled: true
+      Topic:
+        Value: /v2x_vehicle_test/context_markers
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
       Name: SYNTHETIC V2X TEST ONLY
       Enabled: true
       Topic:

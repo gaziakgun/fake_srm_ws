@@ -32,6 +32,9 @@ def test_cli_refuses_active_mode_remaps_and_shared_domain():
     from vehicle_test_tools.backend import arguments
     with pytest.raises(ValueError): arguments(['--mode', 'active'])
     with pytest.raises(ValueError): arguments(['--live-domain', '0', '--shadow-domain', '0'])
+    with pytest.raises(PermissionError): arguments(['--mode', 'active-closed-course'])
+    from vehicle_test_tools.evaluator import arguments as evaluator_arguments
+    with pytest.raises(PermissionError): evaluator_arguments(['--mode', 'active-closed-course'])
     with pytest.raises(SystemExit): arguments(['--ros-args', '-r', '/v2x_vehicle_test/observations/bsm:=/v2x/bsm'])
 
 
@@ -61,6 +64,13 @@ def test_qt_offscreen_fields_and_no_control_buttons(monkeypatch):
         assert not window.start_button.isEnabled()
         titles = [b.text().lower() for b in window.findChildren(QtWidgets.QPushButton)]
         assert len(titles) == 3
+        window.client.status = dict(isolation_verified=True, localization_fresh=True, active_route=True,
+                                    map_available=True, evaluator={'ready': True}, state='IDLE', mode='shadow')
+        import time
+        window.client.receipt = time.monotonic()
+        window.operating_mode.setCurrentText('active-closed-course')
+        window.refresh()
+        assert not window.start_button.isEnabled()
         assert not any(x in ' '.join(titles) for x in ['engage', 'resume', 'reset', 'kill', 'release'])
     finally:
         window.close()

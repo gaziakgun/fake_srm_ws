@@ -1,4 +1,4 @@
-"""Dedicated shadow-only Qt client. Contains no simulation runner or production clients."""
+"""Shared isolated-test Qt client. Contains no simulation runner or production clients."""
 import argparse
 from dataclasses import asdict
 import json
@@ -120,16 +120,19 @@ class Window(QtWidgets.QWidget):
     def __init__(self, client):
         super().__init__()
         self.client = client
-        self.setWindowTitle('V2X Vehicle Test Panel — SHADOW ONLY')
+        self.setWindowTitle('V2X Vehicle Test Panel — ACTIVE INTERFACE DISABLED')
         self.resize(1050, 850)
         layout = QtWidgets.QVBoxLayout(self)
-        title = QtWidgets.QLabel('SHADOW ONLY • SYNTHETIC OBSERVATIONS • NO VEHICLE COMMANDS')
+        title = QtWidgets.QLabel('ISOLATED TEST • SYNTHETIC OBSERVATIONS • NO VEHICLE COMMANDS')
         title.setStyleSheet('background:#542078;color:white;padding:10px;font-weight:bold')
         layout.addWidget(title)
         self.vehicle = QtWidgets.QLabel('Waiting for isolated backend…')
         self.vehicle.setWordWrap(True)
         layout.addWidget(self.vehicle)
         form = QtWidgets.QFormLayout()
+        self.operating_mode = QtWidgets.QComboBox()
+        self.operating_mode.addItems(['shadow', 'simulation-validation', 'active-closed-course'])
+        form.addRow('Operating profile (active vehicle interface disabled)', self.operating_mode)
         self.scenario = QtWidgets.QComboBox()
         for name in PRESETS:
             self.scenario.addItem(name.replace('_', ' ').title(), name)
@@ -228,7 +231,7 @@ class Window(QtWidgets.QWidget):
         return Config(scenario=self.scenario.currentData(), **{k: v.value() for k, v in self.numbers.items()},
             response_type=self.response.currentText(), siren=self.siren.isChecked(),
             output_format=self.format.currentText(), target_lanelet=self.target.text().strip(),
-            station_id=self.client.station).validate()
+            station_id=self.client.station, operating_mode=self.operating_mode.currentText()).validate()
 
     def start(self):
         try:
@@ -250,8 +253,8 @@ class Window(QtWidgets.QWidget):
             op = {0:'UNKNOWN', 1:'STOP', 2:'AUTONOMOUS', 3:'LOCAL', 4:'REMOTE'}.get(op_code, 'unavailable')
             sample = s.get('sample') or {}
             algorithm = sample.get('algorithm') or {}
-            self.vehicle.setText(f"ROS: {'connected' if connected else 'DISCONNECTED'} | mode: SHADOW | "
-                f"live/shadow domains: {s.get('live_domain','?')}/{s.get('shadow_domain','?')} | "
+            self.vehicle.setText(f"ROS: {'connected' if connected else 'DISCONNECTED'} | "
+                f"profile: {s.get('mode','?')} | live/shadow domains: {s.get('live_domain','?')}/{s.get('shadow_domain','?')} | "
                 f"localization: {s.get('localization_fresh',False)} | route: {s.get('active_route',False)} | "
                 f"map: {s.get('map_available',False)} | lanelet: {s.get('current_lanelet_id')}\n"
                 f"ego x/y: {ego.get('x')}/{ego.get('y')} | yaw: {ego.get('yaw')} rad | "
@@ -259,9 +262,12 @@ class Window(QtWidgets.QWidget):
                 f"yield heartbeat fresh: {s.get('emergency_yield_available',False)}")
             shoulder = self.scenario.currentData() in ('behind_shoulder', 'behind_no_shoulder')
             ready = (connected and s.get('isolation_verified') and s.get('localization_fresh')
-                     and s.get('active_route') and s.get('map_available') and not shoulder)
+                     and s.get('active_route') and s.get('map_available') and not shoulder
+                     and self.operating_mode.currentText() == s.get('mode', 'shadow')
+                     and s.get('mode', 'shadow') != 'active-closed-course'
+                     and s.get('evaluator', {}).get('ready', False))
             self.start_button.setEnabled(bool(ready and s.get('state') not in ('STARTING', 'VALIDATING', 'RUNNING', 'CANCELLING')))
-            self.message.setText(f"{s.get('state','DISCONNECTED')}: {s.get('reason','')} {self.client.message}\n{s.get('isolation_error','')}")
+            self.message.setText(f"{s.get('state','DISCONNECTED')}: {s.get('reason','')} {self.client.message}\n{s.get('isolation_error','')}\nActive vehicle delivery is disabled pending a separate safety review.")
             ev = {k: v for k, v in sample.items() if k not in ('algorithm', 'ego')}
             ev['algorithm_tau_s'] = [t.get('tau_s') for t in algorithm.get('tracks', []) if 'tau_s' in t]
             ev['timing_note'] = 'Algorithm tau retains its existing definition; relative_catchup_time_s uses relative closing speed.'

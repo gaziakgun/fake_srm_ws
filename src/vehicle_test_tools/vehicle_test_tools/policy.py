@@ -5,10 +5,16 @@ ROOT = '/v2x_vehicle_test'
 ACTION = ROOT + '/simulate_emergency_approach'
 SRM = ROOT + '/observations/srm'
 BSM = ROOT + '/observations/bsm'
+SIM_SRM = ROOT + '/simulation/observations/srm'
+SIM_BSM = ROOT + '/simulation/observations/bsm'
 MARKERS = ROOT + '/markers'
 STATUS = ROOT + '/status'
 LEASE = ROOT + '/lease'
 CLEAR = ROOT + '/clear_visualization'
+EVALUATION = ROOT + '/evaluation'
+CONTEXT_MARKERS = ROOT + '/context_markers'
+MAP_MARKERS = ROOT + '/map_markers'
+SHADOW_LIVE = {key: ROOT + '/live/' + key for key in ('odom', 'route', 'map', 'projector')}
 LIVE = {
     'odom': '/localization/kinematic_state',
     'route': '/planning/mission_planning/route',
@@ -23,11 +29,11 @@ LIVE = {
     'planning_factors': '/planning/planning_factors/v2x_emergency_yield',
 }
 SHADOW_NODES = {'vehicle_test_backend', 'vehicle_test_panel', 'vehicle_test_rviz',
-                'vehicle_test_inspector'}
+                'vehicle_test_inspector', 'vehicle_test_evaluator'}
 
 
 def domains(live, shadow, mode='shadow'):
-    if mode != 'shadow':
+    if mode not in ('shadow', 'simulation-validation'):
         raise ValueError('Only shadow operating mode is implemented')
     if type(live) is not int or type(shadow) is not int or not (0 <= live <= 232 and 0 <= shadow <= 232):
         raise ValueError('ROS domains must be integers in [0,232]')

@@ -3,7 +3,7 @@
   <name>vehicle_test_tools</name><version>0.1.0</version>
   <description>Dedicated shadow-only vehicle panel with subscription-only live ingress and separate DDS domain.</description>
   <maintainer email="todo@todo.com">Gazi</maintainer><license>Apache-2.0</license>
-  <exec_depend>rclpy</exec_depend><exec_depend>rosidl_runtime_py</exec_depend>
+  <exec_depend>rclpy</exec_depend><exec_depend>python3-yaml</exec_depend><exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>std_msgs</exec_depend><exec_depend>std_srvs</exec_depend>
   <exec_depend>nav_msgs</exec_depend><exec_depend>geometry_msgs</exec_depend><exec_depend>visualization_msgs</exec_depend>
   <exec_depend>autoware_map_msgs</exec_depend><exec_depend>autoware_planning_msgs</exec_depend>

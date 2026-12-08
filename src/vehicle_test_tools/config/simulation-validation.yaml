@@ -1,0 +1,3 @@
+mode: simulation-validation
+delivery: isolated_simulated_active_contract
+physical_actuation_enabled: false

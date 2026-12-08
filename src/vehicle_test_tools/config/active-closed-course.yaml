@@ -1,0 +1,9 @@
+mode: active-closed-course
+delivery: disabled_vehicle_interface
+physical_actuation_enabled: false
+required_external_reviews:
+  - explicit_operator_authorization
+  - dedicated_safety_review
+  - verified_external_v2x_isolation
+  - independent_emergency_stop
+  - closed_course_preflight
