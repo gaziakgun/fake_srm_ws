@@ -18,6 +18,7 @@ from fake_srm_generator.srm_builder import srm_qos
 from . import policy as P
 from . import vehicle_shadow as V
 from .simulator_delivery import SimulatorDelivery
+from .vehicle_shadow_record import ShadowRecord
 
 CHECK_PERIOD_S = .2
 
@@ -68,12 +69,12 @@ class VehicleShadowSink(Node):
             self.relay = {'ok': False, 'error': 'malformed relay status'}
         self.relay_receipt = time.monotonic()
 
-    def check(self, coordinator_status=None, coordinator_age=None):
+    def check(self, coordinator_status=None, coordinator_age=None, hypothetical=None):
         if list(self.clients) or list(self.services) or len(list(self.subscriptions)) != 1:
             return 'Vehicle shadow sink has unexpected endpoints'
         error = V.relay_status_error(self.relay, time.monotonic()-self.relay_receipt,
                                      self.vehicle_domain, self.context.get_domain_id())
-        return error or V.replica_graph_error(self, coordinator_status, coordinator_age)
+        return error or V.replica_graph_error(self, coordinator_status, coordinator_age, hypothetical)
 
 
 class VehicleShadowDelivery(SimulatorDelivery):
@@ -83,6 +84,10 @@ class VehicleShadowDelivery(SimulatorDelivery):
         if backend.profile.mode != 'shadow' or backend.delivery.fault != 'none':
             raise ValueError('Vehicle shadow delivery requires the shadow profile and fault_profile=none')
         V.verify_test_input(backend.configuration.path)
+        # Whether the verified test input asks the real coordinator for its hypothetical evaluation.
+        self.hypothetical = V.hypothetical_requested(backend.configuration.path)
+        self.record = ShadowRecord()
+        backend.ingress.status_hook = self.record.coordinator
         self.backend, self.station = backend, V.station_id(station)
         if self.station not in backend.configuration.p['monitored_station_ids']:
             raise ValueError('The vehicle shadow test input must permit the bound reserved station')
@@ -99,7 +104,8 @@ class VehicleShadowDelivery(SimulatorDelivery):
         if now-self.checked < CHECK_PERIOD_S:
             return self.error
         _, _, observed, receipts, _ = self.backend.ingress.snapshot()
-        error = self.sink.check(observed.get('algorithm'), now-receipts.get('algorithm', -float('inf')))
+        error = self.sink.check(observed.get('algorithm'), now-receipts.get('algorithm', -float('inf')),
+                                self.hypothetical)
         if not error and now-receipts.get('heartbeat', -float('inf')) > 1.:
             error = 'Shadow coordinator heartbeat is unavailable or stale'
         for topic in (P.SRM, P.BSM):
@@ -115,4 +121,5 @@ class VehicleShadowDelivery(SimulatorDelivery):
                     vehicle_domain=self.vehicle_domain, replica_domain=self.sink.context.get_domain_id(),
                     topics=V.TARGETS, sent=dict(self.sent), rejected=self.rejected, error=self.error,
                     relay_ok=bool(relay.get('ok')), relay_error=relay.get('error'),
-                    relay_topics=relay.get('topics'))
+                    relay_topics=relay.get('topics'), hypothetical_evaluation_requested=self.hypothetical,
+                    record=self.record.report())

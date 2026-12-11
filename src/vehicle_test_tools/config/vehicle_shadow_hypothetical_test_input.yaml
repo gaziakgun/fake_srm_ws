@@ -1,0 +1,115 @@
+# PHYSICAL-VEHICLE SHADOW TEST INPUT WITH HYPOTHETICAL EVALUATION. NOT a production profile;
+# never commands anything. Identical to vehicle_shadow_test_input.yaml plus ONLY:
+#   shadow_evaluation.hypothetical_autonomy: true
+#   shadow_evaluation.context_source_node: vehicle_test_context_mirror
+#   shadow_evaluation.replica_domain: 192   (the node refuses to start in any other domain)
+# The real coordinator then also reports, separately under status 'hypothetical_evaluation',
+# what its own decision logic would recommend if autonomous control were active (the vehicle
+# stays in MANUAL; the observed operation mode is reported unchanged). Requires
+# cuip_v2x_emergency_yield with hypothetical_shadow.py; that node refuses this switch outside
+# the passive shadow profile, outside a localhost reserved test domain, or with a custom
+# CYCLONEDDS_URI, and reports it unavailable unless every vehicle-context input comes only
+# from the replica context mirror. Both vehicle-shadow launches verify this file against the
+# INSTALLED production vehicle_shadow.yaml and refuse to start on any other difference.
+/**:
+  ros__parameters:
+    use_sim_time: false
+    deployment_profile: shadow
+    srm_topic: /v2x_vehicle_test/vehicle_shadow/observations/srm
+    station_id: 4026531841
+    yield_trigger_distance_m: 100.0
+    yield_release_distance_m: 150.0
+    srm_timeout_s: 1.0
+    control_update_rate_hz: 10.0
+    preferred_shoulder_side: right
+    yield_confirmation_s: 0.5
+    passed_confirmation_s: 2.0
+    stopped_confirmation_s: 1.0
+    input_timeout_s: 1.0
+    future_stamp_tolerance_s: 0.2
+    ego_topic: /localization/kinematic_state
+    route_topic: /planning/mission_planning/route
+    trajectory_topic: /planning/scenario_planning/trajectory
+    stop_service: /control/vehicle_cmd_gate/set_stop
+    request_source: cuip_v2x_emergency_yield
+    execute_actions: false
+    srm_hold: {passed_release_grace_s: 2.0, max_hold_s: 30.0, min_opening_mps: 0.5,
+      warn_period_s: 1.0}
+    retrigger: {srm_silence_s: 10.0}
+    native_pull_over: {enabled: false, dry_run: true, route_actions_enabled: false}
+    pullover: {enabled: false, oncoming_enabled: false, scene_clearance_m: 30.0}
+    pull_over: {enabled: false}
+    ev_classifier: {enabled: true}
+    monitored_station_ids: [4026531841]
+    max_tracks: 16
+    bsm_topic: /v2x_vehicle_test/vehicle_shadow/observations/bsm
+    input:
+      bsm: {enabled: true}
+      srm: {enabled: true}
+      primary: bsm
+      fallback_after_s: 0.5
+      position_conflict_m: 10.0
+      conflict_persist_s: 1.0
+      srm_mismatch_m: 5.0
+      assoc_gate_m: 5.0
+      assoc_heading_tol_deg: 30.0
+      assoc_speed_tol_mps: 3.0
+      assoc_confirm_s: 0.3
+      assoc_gate_k: 4.0
+      assoc_gate_min_m: 2.0
+      assoc_gate_max_m: 10.0
+      conflict_margin_m: 3.0
+      tracker_noise_k: 2.0
+      coast_max_s: 0.5
+      remerge_persist_s: 2.0
+      rotation_sync_window_s: 0.2
+      rotation_sync_radius_m: 30.0
+      kin_speed_tol_mps: 3.0
+      kin_heading_tol_deg: 30.0
+      kin_persist_s: 1.0
+    srm_time_source: auto
+    max_srm_age_s: 1.0
+    max_future_skew_s: 0.2
+    max_clock_offset_s: 0.5
+    max_latency_jitter_s: 0.3
+    clock_window_s: 10.0
+    delay_window_s: 60.0
+    latency_window_s: 300.0
+    min_track_age_s: 1.0
+    min_track_samples: 5
+    speed_std_max_mps: 1.5
+    speed_spread_window_s: 1.0
+    host_clock_check: auto
+    host_max_clock_offset_s: 0.05
+    max_extrapolation_s: 1.0
+    trigger_mode: time
+    trigger_time_in_lane_s: 15.0
+    trigger_time_pullover_s: 31.0
+    max_trigger_distance_m: 1500.0
+    relevance: {corridor_half_width_m: 8.0, corridor_hysteresis_m: 2.0, lookback_m: 1500.0,
+      lookahead_m: 1500.0, max_time_to_conflict_s: 60.0, conflict_window_s: 10.0}
+    classify: {heading_tolerance_rad: 0.6, min_speed_for_heading_mps: 1.0, heading_hysteresis_rad: 0.15,
+      stationary_speed_mps: 1.0, moving_speed_mps: 2.0, beside_band_m: 5.0, escalate_confirm_s: 0.5,
+      relax_confirm_s: 2.0, onscene_speed_max_mps: 0.5, onscene_min_stationary_s: 10.0,
+      onscene_min_junction_dist_m: 30.0, onscene_edge_band_m: 0.75, onscene_edge_hysteresis_m: 0.5,
+      onscene_junction_hysteresis_m: 5.0, min_closing_mps: 0.5, unknown_hold_distance_m: 150.0,
+      behind_close_yield_m: 50.0}
+    move_over: {enabled: false, slowdown_min_m: 250.0, slowdown_margin_m: 30.0, pass_speed_mps: 4.5,
+      speed_reduction_mps: 9.0, min_pass_speed_mps: 1.5, reach_before_m: 10.0, stop_behind_m: 15.0,
+      min_clearance_m: 1.0, clearance_hysteresis_m: 0.2, max_shift_m: 0.5, shift_margin_m: 0.1,
+      ego_half_width_m: 1.01, base_link_to_rear_m: 1.13, clearance_after_m: 20.0,
+      scene_cluster_gap_m: 30.0, default_width_m: 2.4, default_length_m: 7.0, default_sigma_m: 1.0,
+      sigma_k: 1.0, resume_accel_mps2: 0.5, restart_speed_mps: 1.0, hold_still_speed_mps: 0.5,
+      lane_change_enabled: false, lane_change_timeout_s: 12.0, encroach_opposite: false}
+    follow: {min_follow_distance_m: 152.4, comfort_decel_mps2: 1.0, max_decel_mps2: 2.5,
+      release_distance_m: 300.0, stop_behind_unconfirmed_m: 20.0, stopped_default_length_m: 7.0,
+      response_time_s: 1.5}
+    trigger_time_oncoming_s: 15.0
+    oncoming: {enabled: false, right_bias_enabled: false, shift_lead_s: 8.0, max_undivided_gap_m: 0.5}
+    multilane: {enabled: false}
+    crossing: {enabled: false, stop_margin_m: 10.0, entry_gap_m: 1.0, response_time_s: 1.5,
+      clear_m: 8.0, hold_max_s: 10.0}
+    watchdog: {enabled: true, timeout_s: 0.5, adopt_hold_s: 1.0, respawn_delay_s: 12.0,
+      source: cuip_v2x_emergency_yield_watchdog, heartbeat_topic: /v2x/emergency_yield/heartbeat}
+    shadow_evaluation: {hypothetical_autonomy: true, context_source_node: vehicle_test_context_mirror,
+      replica_domain: 192}

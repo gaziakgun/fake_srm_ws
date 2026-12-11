@@ -68,6 +68,13 @@ PRODUCTION_SHADOW_SHA256 = 'c4ce3b583eaf440fb1ed63ad55a5d01b613cdd09194fe8443254
 TEST_INPUT = 'vehicle_shadow_test_input.yaml'
 OVERRIDES = {'srm_topic': TARGETS['srm'], 'bsm_topic': TARGETS['bsm'],
              'station_id': DEFAULT_STATION, 'monitored_station_ids': [DEFAULT_STATION]}
+# Optional SHADOW-only hypothetical evaluation in the real coordinator (cuip_v2x_emergency_yield
+# hypothetical_shadow.py): the only other permitted difference, in a separate test input.
+HYPOTHETICAL_TEST_INPUT = 'vehicle_shadow_hypothetical_test_input.yaml'
+# The node refuses the switch unless ROS_DOMAIN_ID equals replica_domain: XM1's replica domain 192.
+HYPOTHETICAL_OVERRIDES = {'shadow_evaluation': {'hypothetical_autonomy': True,
+                                                'context_source_node': 'vehicle_test_context_mirror',
+                                                'replica_domain': DEFAULT_REPLICA_DOMAIN}}
 
 # Endpoints each approved replica node may own. Anything else fails closed.
 COORDINATOR_PUBLISHERS = {'/v2x/emergency_yield/status', '/v2x/emergency_yield/heartbeat',
@@ -105,12 +112,18 @@ def production_profile_path():
     return Path(get_package_share_directory('cuip_v2x_emergency_yield'))/'config'/'vehicle_shadow.yaml'
 
 
-def test_input_path():
+def test_input_path(hypothetical=False):
+    name = HYPOTHETICAL_TEST_INPUT if hypothetical else TEST_INPUT
     root = Path(__file__).resolve().parents[1]/'config'
-    if not (root/TEST_INPUT).exists():
+    if not (root/name).exists():
         from ament_index_python.packages import get_package_share_directory
         root = Path(get_package_share_directory('vehicle_test_tools'))/'config'
-    return root/TEST_INPUT
+    return root/name
+
+
+def hypothetical_requested(path):
+    """Whether a (verified) test input enables the coordinator's hypothetical evaluation."""
+    return 'shadow_evaluation' in _parameters(path)
 
 
 def _parameters(path):
@@ -124,16 +137,21 @@ def verify_test_input(path=None, production=None):
     """Fail closed unless the test input equals the installed, pinned production shadow
     profile except for the four observation-binding keys. Returns (path, sha256)."""
     path, production = Path(path or test_input_path()), Path(production or production_profile_path())
+    if MIRROR_NODE != HYPOTHETICAL_OVERRIDES['shadow_evaluation']['context_source_node']:
+        raise ValueError('Hypothetical context source must be the context mirror')
     digest = hashlib.sha256(production.read_bytes()).hexdigest()
     if digest != PRODUCTION_SHADOW_SHA256:
         raise ValueError(f'Installed production vehicle_shadow.yaml {digest[:12]} is not the reviewed '
                          f'{PRODUCTION_SHADOW_SHA256[:12]} (cuip_v2x_emergency_yield 05ccd09)')
     test, prod = _parameters(path), _parameters(production)
     expected = dict(prod, **OVERRIDES)
+    if 'shadow_evaluation' in test:
+        expected.update(HYPOTHETICAL_OVERRIDES)
     if test != expected:
         keys = sorted(k for k in set(test) | set(expected) if test.get(k) != expected.get(k))
         raise ValueError('Test input differs from the production shadow profile beyond the four '
-                         'observation-binding keys: ' + ', '.join(keys))
+                         'observation-binding keys (and the optional hypothetical-evaluation switch): '
+                         + ', '.join(keys))
     if (test['deployment_profile'] != 'shadow' or test['execute_actions'] is not False
             or test['use_sim_time'] is not False):
         raise ValueError('Test input must be deployment_profile shadow, execute_actions false, use_sim_time false')
@@ -142,8 +160,11 @@ def verify_test_input(path=None, production=None):
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def coordinator_status_error(status, now_age_s):
-    """The single replica coordinator must report SHADOW with no granted interface."""
+def coordinator_status_error(status, now_age_s, hypothetical=None):
+    """The single replica coordinator must report SHADOW with no granted interface.
+    ``hypothetical``: whether the verified test input enables the hypothetical evaluation
+    (None: not checked). A coordinator that ignores the switch (older installed package) or
+    reports it without being asked fails closed."""
     if not status or now_age_s is None or not math.isfinite(now_age_s) or now_age_s > 1.:
         return 'Shadow coordinator status unavailable or stale'
     if 'error' in status and len(status) == 1:
@@ -155,6 +176,21 @@ def coordinator_status_error(status, now_age_s):
         return 'Replica coordinator is not a passive SHADOW coordinator (execution_mode/deployment_profile/authority)'
     if authority.get('violation_count') != 0:
         return 'Shadow coordinator reports refused command attempts (violation_count > 0)'
+    if status.get('executed_action') != 'none':
+        return 'Shadow coordinator reports an executed action'
+    block = status.get('hypothetical_evaluation')
+    if hypothetical is True and not (isinstance(block, dict) and block.get('enabled') is True):
+        return ('Hypothetical evaluation was requested but the coordinator does not report it '
+                '(installed cuip_v2x_emergency_yield predates it or ignored the switch)')
+    if hypothetical is False and block is not None:
+        return 'Coordinator reports a hypothetical evaluation that the ordinary test input does not enable'
+    if block is not None:
+        if (not isinstance(block, dict) or block.get('executed_action') != 'none'
+                or not str(block.get('scope', '')).startswith('SHADOW')
+                or block.get('context_source_node') != MIRROR_NODE):
+            return 'Hypothetical evaluation block is not a passive SHADOW evaluation bound to the context mirror'
+        if not block.get('available'):
+            return 'Hypothetical evaluation unavailable: ' + str(block.get('unavailable_reason'))
     # The SRM binding is proven by the replica graph (the coordinator subscribes the dedicated
     # SRM topic and nothing uses /v2x/srm); the BSM binding is also reported in status.
     if (status.get('ev_classifier') or {}).get('bsm_topic') != TARGETS['bsm']:
@@ -172,7 +208,7 @@ def relay_status_error(status, age_s, vehicle_domain, replica_domain):
     return ''
 
 
-def replica_graph_error(node, coordinator_status=None, coordinator_age=None):
+def replica_graph_error(node, coordinator_status=None, coordinator_age=None, hypothetical=None):
     """Endpoint inventory of the replica domain. Read-only graph queries on ``node``."""
     names = [(n, ns) for n, ns in node.get_node_names_and_namespaces()]
     plain = [n for n, _ in names]
@@ -221,5 +257,5 @@ def replica_graph_error(node, coordinator_status=None, coordinator_age=None):
             return ('Dedicated observation topic must have exactly the shadow coordinator as subscriber: '
                     + topic + ' (' + ', '.join(s.node_name for s in subs) + ')')
     if coordinator_status is not None or coordinator_age is not None:
-        return coordinator_status_error(coordinator_status, coordinator_age)
+        return coordinator_status_error(coordinator_status, coordinator_age, hypothetical)
     return ''

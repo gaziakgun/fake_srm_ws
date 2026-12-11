@@ -76,7 +76,7 @@ def test_unreviewed_production_profile_fails_closed(tmp_path):
 
 def passive_status(**change):
     status = dict(execution_mode='shadow', deployment_profile='shadow', execute_actions=False,
-                  ev_classifier=dict(bsm_topic=V.TARGETS['bsm']),
+                  executed_action='none', ev_classifier=dict(bsm_topic=V.TARGETS['bsm']),
                   action_authority=dict(granted=[], violation_count=0, execute_actions=False))
     status.update(change)
     return status
@@ -92,7 +92,8 @@ def test_coordinator_status_accepts_only_passive_shadow():
         (passive_status(action_authority=dict(granted=[], violation_count=1, execute_actions=False)), .1),
         (passive_status(action_authority=dict(granted=[], violation_count=0, execute_actions=True)), .1),
         (passive_status(ev_classifier=dict(bsm_topic='/v2x/bsm')), .1),
-        (passive_status(ev_classifier=None), .1)]
+        (passive_status(ev_classifier=None), .1), (passive_status(executed_action='request_stop'), .1),
+        (passive_status(executed_action=None), .1)]
     for status, age in bad:
         assert V.coordinator_status_error(status, age), (status, age)
 
@@ -361,7 +362,8 @@ def test_delivery_check_requires_heartbeat_and_single_source():
                  get_publishers_info_by_topic=lambda t: pubs['srm' if t.endswith('srm') else 'bsm'])
     delivery = VehicleShadowDelivery.__new__(VehicleShadowDelivery)
     delivery.backend, delivery.checked, delivery.error = backend, -float('inf'), 'init'
-    delivery.sink = NS(check=lambda status, age: V.coordinator_status_error(status, age))
+    delivery.hypothetical = False
+    delivery.sink = NS(check=lambda status, age, hypothetical: V.coordinator_status_error(status, age, hypothetical))
     assert delivery.check() == ''
     delivery.checked = -float('inf')
     snapshot[3] = {'algorithm': now, 'heartbeat': now-2.}
@@ -426,7 +428,10 @@ SCRIPTS = Path(__file__).resolve().parents[3]/'tools'/'vehicle_test_panel'
 
 @pytest.mark.parametrize('script,args,domain', [
     ('run_vehicle_shadow_coordinator.sh', ['5', 'pacifica_vehicle'], '192'),
+    ('run_vehicle_shadow_coordinator.sh', ['5', 'pacifica_vehicle', '--hypothetical'], '192'),
     ('run_vehicle_shadow_backend.sh', ['5'], '191'),
+    ('run_vehicle_shadow_backend.sh', ['5', '/tmp/runs', '--hypothetical'], '191'),
+    ('run_vehicle_shadow_backend.sh', ['5', '--hypothetical'], '191'),
     ('run_vehicle_shadow_panel.sh', [], '191')])
 def test_scripts_set_localhost_test_domain_without_vehicle_dds_file(tmp_path, script, args, domain):
     """Run each script from a simulated vehicle shell with a stub `ros2` that records its view."""
@@ -445,6 +450,27 @@ def test_scripts_set_localhost_test_domain_without_vehicle_dds_file(tmp_path, sc
     assert 'vehicle_domain:=5' in seen['ARGS'] or script == 'run_vehicle_shadow_panel.sh'
     if script != 'run_vehicle_shadow_panel.sh':
         assert 'replica_domain:=192' in seen['ARGS'] and 'shadow_domain:=191' in seen['ARGS']
+        flag = 'true' if '--hypothetical' in args else 'false'
+        assert f'hypothetical_evaluation:={flag}' in seen['ARGS']
+    if '/tmp/runs' in args:
+        assert 'log_root:=/tmp/runs' in seen['ARGS']
+
+
+@pytest.mark.parametrize('script,args', [
+    ('run_vehicle_shadow_coordinator.sh', ['5', 'pacifica_vehicle', '--hypothetical=true']),
+    ('run_vehicle_shadow_coordinator.sh', ['5', 'pacifica_vehicle', 'hypothetical']),
+    ('run_vehicle_shadow_backend.sh', ['5', '--active'])])
+def test_scripts_refuse_unknown_options(tmp_path, script, args):
+    import subprocess
+    stub = tmp_path/'bin'
+    stub.mkdir()
+    (stub/'ros2').write_text('#!/bin/sh\ntouch "$STUB_OUT"\n')
+    (stub/'ros2').chmod(0o755)
+    out = tmp_path/'ran'
+    env = dict(os.environ, PATH=f'{stub}:{os.environ["PATH"]}', STUB_OUT=str(out))
+    assert subprocess.run([str(SCRIPTS/script), *args], env=env, timeout=60,
+                          capture_output=True).returncode == 2
+    assert not out.exists()
 
 
 def test_active_vehicle_delivery_stays_disabled():
@@ -456,3 +482,143 @@ def test_active_vehicle_delivery_stays_disabled():
             arguments(['--mode', mode, '--live-domain', '192', '--shadow-domain', '191',
                        '--params-file', str(V.test_input_path()), '--vehicle-shadow-delivery',
                        '--vehicle-domain', '5', '--station-id', '0xf0000001'])
+
+
+# ------------------------------------------- hypothetical evaluation (2026-12-11)
+
+def test_hypothetical_test_input_differs_only_by_the_switch():
+    path, digest = V.verify_test_input(V.test_input_path(hypothetical=True))
+    plain = yaml.safe_load(V.test_input_path().read_text())['/**']['ros__parameters']
+    params = yaml.safe_load(path.read_text())['/**']['ros__parameters']
+    assert {k: v for k, v in params.items() if k not in plain} == V.HYPOTHETICAL_OVERRIDES
+    assert all(params[k] == v for k, v in plain.items())
+    assert V.hypothetical_requested(path) and not V.hypothetical_requested(V.test_input_path())
+    assert params['shadow_evaluation']['context_source_node'] == V.MIRROR_NODE
+    assert params['shadow_evaluation']['replica_domain'] == 192
+    assert params['execute_actions'] is False and params['deployment_profile'] == 'shadow'
+    assert len(digest) == 64
+
+
+@pytest.mark.parametrize('switch', [
+    dict(hypothetical_autonomy=False, context_source_node=V.MIRROR_NODE),
+    dict(hypothetical_autonomy=True, context_source_node='ekf_localizer'),
+    dict(hypothetical_autonomy=True, context_source_node=V.MIRROR_NODE, replica_domain=5),
+    dict(hypothetical_autonomy=True, context_source_node=V.MIRROR_NODE, replica_domain=193),
+    dict(hypothetical_autonomy=True, context_source_node=V.MIRROR_NODE),
+    dict(hypothetical_autonomy='true', context_source_node=V.MIRROR_NODE),
+    dict(hypothetical_autonomy=True)])
+def test_hypothetical_test_input_mismatch_fails_closed(tmp_path, switch):
+    params = yaml.safe_load(V.test_input_path(hypothetical=True).read_text())['/**']['ros__parameters']
+    params['shadow_evaluation'] = switch
+    with pytest.raises(ValueError, match='optional hypothetical-evaluation switch'):
+        V.verify_test_input(_write(tmp_path, 'test.yaml', params))
+
+
+def test_hypothetical_test_input_cannot_relax_anything_else(tmp_path):
+    params = yaml.safe_load(V.test_input_path(hypothetical=True).read_text())['/**']['ros__parameters']
+    params['execute_actions'] = True
+    with pytest.raises(ValueError):
+        V.verify_test_input(_write(tmp_path, 'test.yaml', params))
+
+
+def hypothetical_block(**change):
+    block = dict(enabled=True, available=True, scope='SHADOW replica-domain hypothetical evaluation; never executed',
+                 executed_action='none', recommended_action='request_stop', context_source_node=V.MIRROR_NODE,
+                 actual_operation_mode='STOP', actual_autonomous_ready=False)
+    block.update(change)
+    return block
+
+
+def test_coordinator_status_hypothetical_expectation_is_enforced():
+    with_block = passive_status(hypothetical_evaluation=hypothetical_block())
+    assert V.coordinator_status_error(with_block, .1, True) == ''
+    assert V.coordinator_status_error(with_block, .1, None) == ''
+    assert V.coordinator_status_error(passive_status(), .1, False) == ''
+    assert 'predates it' in V.coordinator_status_error(passive_status(), .1, True)
+    assert 'does not enable' in V.coordinator_status_error(with_block, .1, False)
+    for change in (dict(executed_action='request_stop'), dict(scope='ACTIVE'), dict(context_source_node='x'),
+                   dict(available=False, unavailable_reason='context from ekf_localizer')):
+        error = V.coordinator_status_error(passive_status(hypothetical_evaluation=hypothetical_block(**change)), .1, True)
+        assert error, change
+    assert 'unavailable: context from ekf_localizer' in V.coordinator_status_error(
+        passive_status(hypothetical_evaluation=hypothetical_block(available=False,
+                                                                  unavailable_reason='context from ekf_localizer')), .1)
+    # The hypothetical recommendation never makes the real status unacceptable by itself.
+    assert V.coordinator_status_error(passive_status(recommended_action='none',
+                                                     hypothetical_evaluation=hypothetical_block()), .1, True) == ''
+
+
+@pytest.mark.parametrize('launch', ['vehicle_shadow_coordinator.launch.py', 'vehicle_test_vehicle_shadow.launch.py'])
+def test_launches_select_the_verified_input_and_refuse_bad_switch(launch, monkeypatch):
+    import importlib.util
+    path = Path(__file__).resolve().parents[1]/'launch'/launch
+    spec = importlib.util.spec_from_file_location(launch.replace('.', '_'), path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    args = {a.name: a for a in module.generate_launch_description().entities
+            if type(a).__name__ == 'DeclareLaunchArgument'}
+    assert ''.join(s.text for s in args['hypothetical_evaluation'].default_value) == 'false'
+    source = path.read_text()
+    assert "V.verify_test_input(V.test_input_path(hypothetical == 'true'))" in source
+    assert "hypothetical not in ('true', 'false')" in source
+    from launch import LaunchContext
+    for hypothetical, replica, refused in (('true', '156', 'requires replica domain 192'),
+                                           ('yes', '192', 'must be true or false')):
+        context = LaunchContext()
+        context.launch_configurations.update(vehicle_domain='155', replica_domain=replica, shadow_domain='191',
+                                             vehicle_model='pacifica_vehicle', station_id='0xf0000001',
+                                             log_root='', hypothetical_evaluation=hypothetical)
+        monkeypatch.setenv('ROS_DOMAIN_ID', replica)
+        monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+        monkeypatch.delenv('CYCLONEDDS_URI', raising=False)
+        with pytest.raises(RuntimeError, match=refused):
+            module.start(context)
+
+
+def test_record_keeps_real_coordinator_and_evaluator_apart(tmp_path):
+    from vehicle_test_tools.vehicle_shadow_record import ShadowRecord, REAL, EVALUATOR
+    rec = ShadowRecord(tail_s=2.)
+    scenario = tmp_path/'scenario'
+    scenario.mkdir()
+    rec.coordinator(dict(state='IDLE'), 0.)          # before any scenario: not recorded
+    rec.poll('STARTING', str(scenario), 10., 10., session='s-1', scenario='behind', station_id=V.DEFAULT_STATION)
+    for i, (hyp, intent) in enumerate([('IDLE', 'none'), ('STOPPING', 'request_stop'), ('STOPPING', 'request_stop')]):
+        now = 10.5+i
+        rec.coordinator(dict(state='IDLE', recommended_action='none', executed_action='none',
+                             ev_classifier=dict(tracks=[dict(cls='BEHIND_APPROACHING')]),
+                             hypothetical_evaluation=dict(state=hyp, recommended_action=intent,
+                                                          hypothetical_decision_eligible=True)), now)
+        rec.evaluator(dict(coordinator_state=hyp, shadow_action_intent=intent,
+                           tracks=[dict(cls='BEHIND_APPROACHING')]), now+.2)
+    rec.poll('COMPLETED', str(scenario), 10., 13.)
+    rec.coordinator(dict(state='IDLE', recommended_action='none',
+                         hypothetical_evaluation=dict(state='RESUMING', recommended_action='release_stop')), 14.)
+    assert rec.report()['recording']
+    rec.poll('COMPLETED', str(scenario), 10., 15.5)
+    assert not rec.report()['recording']
+    rec.coordinator(dict(state='IDLE'), 16.)          # after the tail: not recorded
+    real = [json.loads(line) for line in (scenario/REAL).read_text().splitlines()]
+    evaluator = [json.loads(line) for line in (scenario/EVALUATOR).read_text().splitlines()]
+    assert len(real) == 4 and len(evaluator) == 3
+    assert {r['source'] for r in real} == {'real_coordinator'} and {r['source'] for r in evaluator} == {'independent_evaluator'}
+    assert all('utc' in r and 'mono_s' in r and 'scenario_elapsed_s' in r for r in real+evaluator)
+    assert all(r['scenario_id'] == 'scenario' and r['session'] == 's-1' and r['scenario'] == 'behind'
+               and r['station_id'] == V.DEFAULT_STATION for r in real+evaluator)
+    assert real[1]['status']['hypothetical_evaluation']['state'] == 'STOPPING'   # complete status kept
+    assert real[-1]['after_scenario_end'] and not real[0]['after_scenario_end']
+    comparison = json.loads((scenario/'comparison.json').read_text())
+    assert comparison['real_coordinator_hypothetical']['first_request_stop_s'] == 1.5
+    assert comparison['real_coordinator_hypothetical']['first_release_stop_s'] == 4.0
+    assert comparison['independent_evaluator']['first_request_stop_s'] == 1.7
+    assert comparison['real_coordinator']['first_request_stop_s'] is None
+    assert comparison['agreement'] == dict(both_recommend_stop=True, request_stop_onset_difference_s=-.2,
+                                           same_class_sequence=True)
+
+
+def test_record_without_log_root_writes_nothing(tmp_path):
+    from vehicle_test_tools.vehicle_shadow_record import ShadowRecord
+    rec = ShadowRecord()
+    rec.poll('RUNNING', None, 0., 1.)
+    rec.coordinator(dict(state='IDLE'), 1.)
+    rec.evaluator({}, 1.)
+    assert rec.report() == dict(directory=None, recording=False, lines={}, tail_remaining_s=None)

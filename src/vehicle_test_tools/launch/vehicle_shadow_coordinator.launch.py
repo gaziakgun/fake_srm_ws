@@ -11,7 +11,8 @@ Refuses to start (nothing is launched) unless:
   CYCLONEDDS_URI (run_vehicle_shadow_coordinator.sh sets these for this process only);
 * vehicle, replica and shadow domains are distinct, replica/shadow reserved (>= 128);
 * the test input equals the installed, pinned production vehicle_shadow.yaml except for the
-  four observation-binding keys.
+  four observation-binding keys (and, with hypothetical_evaluation:=true, the SHADOW-only
+  hypothetical-evaluation switch of vehicle_shadow_hypothetical_test_input.yaml).
 """
 import os
 
@@ -33,11 +34,18 @@ def start(context):
                            'and no CYCLONEDDS_URI (use run_vehicle_shadow_coordinator.sh). Nothing was started.')
     if not get('vehicle_model'):
         raise RuntimeError('vehicle_model is required (XM1: pacifica_vehicle). Nothing was started.')
-    path, digest = V.verify_test_input()
+    hypothetical = get('hypothetical_evaluation')
+    if hypothetical not in ('true', 'false'):
+        raise RuntimeError('hypothetical_evaluation must be true or false. Nothing was started.')
+    if hypothetical == 'true' and replica != V.DEFAULT_REPLICA_DOMAIN:
+        raise RuntimeError(f'hypothetical_evaluation requires replica domain {V.DEFAULT_REPLICA_DOMAIN} '
+                           '(the dedicated test profile pins it). Nothing was started.')
+    path, digest = V.verify_test_input(V.test_input_path(hypothetical == 'true'))
     share = get_package_share_directory('cuip_v2x_emergency_yield')
     return [
         LogInfo(msg=f'SHADOW TEST COORDINATOR (passive) in replica domain {replica}; vehicle domain {vehicle} '
-                    f'is never joined by this launch. Test input {path} sha256 {digest[:12]}'),
+                    f'is never joined by this launch. Test input {path} sha256 {digest[:12]}; hypothetical '
+                    f'evaluation {"ENABLED (reported separately, never executed)" if hypothetical == "true" else "off"}'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'emergency_yield.launch.py')),
             launch_arguments=dict(params_file=str(path), use_sim_time='false', execute_actions='false',
@@ -52,4 +60,7 @@ def generate_launch_description():
         DeclareLaunchArgument('replica_domain', default_value='192'),
         DeclareLaunchArgument('shadow_domain', default_value='191'),
         DeclareLaunchArgument('vehicle_model', default_value=''),
+        DeclareLaunchArgument('hypothetical_evaluation', default_value='false',
+                              description='true: the real coordinator also reports its hypothetical decision '
+                                          'as if autonomous control were active (SHADOW only, never executed)'),
         OpaqueFunction(function=start)])

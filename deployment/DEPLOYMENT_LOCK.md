@@ -6,28 +6,40 @@ map, vehicle profile, freeze tag or remote branch is changed by this work.
 
 ## Physical-vehicle SHADOW integration (XM1): required Emergency Yield commit
 
-The XM1 SHADOW test path ([VEHICLE_SHADOW_INTEGRATION.md](VEHICLE_SHADOW_INTEGRATION.md))
-requires exactly this reviewed Emergency Yield commit. It supersedes the 69acab6 algorithm
-pin below for that path; 69acab6 remains the pin of the earlier observation-only evidence.
+The XM1 SHADOW test path ([VEHICLE_SHADOW_INTEGRATION.md](VEHICLE_SHADOW_INTEGRATION.md)),
+with or without the hypothetical evaluation, requires exactly this reviewed Emergency Yield
+commit. It supersedes 05ccd09 (the commit of the first XM1 session, pinned by panel commit
+278a7dc) and, for this path, the 69acab6 algorithm pin below; 69acab6 remains the pin of the
+earlier observation-only evidence.
 
 | Item | Value |
 |---|---|
 | Repository | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` |
-| Branch | `feature/vehicle-deployment-hardening` (draft PR #4, not merged) |
-| Required commit | `05ccd09cbf44721d5621682768fff1127870af7d` |
+| Branch | `feature/shadow-hypothetical-evaluation` (draft PR into `feature/vehicle-deployment-hardening`, not merged) |
+| Required commit | `638e2787fa2a279c6661618f8189bae4f30c600a` |
+| Parent | `05ccd09cbf44721d5621682768fff1127870af7d` (`feature/vehicle-deployment-hardening`, draft PR #4) |
+| Change against 05ccd09 | new `hypothetical_shadow.py`; `emergency_yield_node.py` (parameter defaults, start refusal, one status block, all only with the switch); `test/test_hypothetical_shadow.py`; `CMakeLists.txt` test registration; `DEPLOYMENT.md`. Without the switch the coordinator's behaviour and status are unchanged. |
 | XM1 checkout | `/home/cav/autoware/src/external/cuip_v2x_emergency_yield`, built into `/home/cav/autoware/install` |
-| Production `config/vehicle_shadow.yaml` sha256 | `c4ce3b583eaf440fb1ed63ad55a5d01b613cdd09194fe8443254af0a51f70206` (enforced at runtime by `vehicle_shadow.PRODUCTION_SHADOW_SHA256`) |
+| Production `config/vehicle_shadow.yaml` sha256 | unchanged: `c4ce3b583eaf440fb1ed63ad55a5d01b613cdd09194fe8443254af0a51f70206` (enforced at runtime by `vehicle_shadow.PRODUCTION_SHADOW_SHA256`) |
 | Test input `vehicle_shadow_test_input.yaml` sha256 | `5495497b0080039ab5e4bbf68a353eaa29769886d6e4f1bc3f68256f69873c88` |
-| Runtime sources at that commit | `vehicle-shadow-yield-source.sha256` (48 files, paths relative to the repository root, generated with `git archive` of the commit) |
-| Panel repository / branch | `https://github.com/gaziakgun/fake_srm_ws.git`, `feature/vehicle-shadow-integration`; record the reviewed commit with `git rev-parse HEAD` |
+| Test input `vehicle_shadow_hypothetical_test_input.yaml` sha256 | `c51836f1e873d8a4fa0bcc2db0d3369c7d6d86216f88b834053ee42213556548` (ordinary test input + `shadow_evaluation` block only; `verify_test_input`) |
+| Runtime sources at that commit | `vehicle-shadow-yield-source.sha256` (49 files: `CMakeLists.txt`, `package.xml`, `config/*.yaml`, `cuip_v2x_emergency_yield/*.py`, `launch/*.py`; paths relative to the repository root, generated with `git archive` of the commit; the same rule reproduces the 48-file 05ccd09 manifest of 278a7dc exactly) |
+| Panel repository / branch | `https://github.com/gaziakgun/fake_srm_ws.git`, `feature/vehicle-shadow-integration` (draft PR #1); record the reviewed commit with `git rev-parse HEAD` |
 | XM1 panel checkout | `/home/cav/autoware/src/external/fake_srm_ws`, three packages built into `/home/cav/autoware/install` |
 
 Read-only verification on XM1:
 
 ```bash
 cd /home/cav/autoware/src/external/cuip_v2x_emergency_yield
-git rev-parse HEAD        # 05ccd09cbf44721d5621682768fff1127870af7d
+git rev-parse HEAD        # 638e2787fa2a279c6661618f8189bae4f30c600a
 sha256sum --check --quiet /home/cav/autoware/src/external/fake_srm_ws/deployment/vehicle-shadow-yield-source.sha256 && echo OK
+```
+
+Regenerating the manifest (development machine):
+
+```bash
+d=$(mktemp -d); git -C <yield-repo> archive 638e2787fa2a279c6661618f8189bae4f30c600a | tar -x -C "$d"
+(cd "$d" && ls CMakeLists.txt package.xml config/*.yaml cuip_v2x_emergency_yield/*.py launch/*.py | LC_ALL=C sort | xargs sha256sum)
 ```
 
 ## Exact application sources (observation-only panel evidence, historical)
@@ -36,7 +48,7 @@ sha256sum --check --quiet /home/cav/autoware/src/external/fake_srm_ws/deployment
 |---|---|---|---|
 | New panel/generator delivery/evaluator/preflight package | `https://github.com/gaziakgun/fake_srm_ws.git` | `feature/vehicle-test-panel` | The commit containing this lock; implementation base `fd2e3fbed442d3d601cbf37a42f4f51251f4b330`; exact panel sources in `panel-source.sha256` |
 | Existing generator libraries and action interfaces | same repository | local `main` | `878c15fd814e96698f3d3044886d89e10abdff93` |
-| Evaluator's algorithm libraries | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` | `feature/ev-pullover` | `69acab6067e5b7c331a4cabd985879f89a74dd9c` (observation-only evidence; the XM1 SHADOW path requires `05ccd09cbf44721d5621682768fff1127870af7d`, see above) |
+| Evaluator's algorithm libraries | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` | `feature/ev-pullover` | `69acab6067e5b7c331a4cabd985879f89a74dd9c` (observation-only evidence; the XM1 SHADOW path requires `638e2787fa2a279c6661618f8189bae4f30c600a`, see above) |
 | Existing base V2X algorithm underlay | same algorithm repository | `feature/ev-classifier` | `780f28ffad69f248778923c58ca0289b3c6341ab` |
 
 The latter algorithm overlay must win package resolution. The production ROS yield

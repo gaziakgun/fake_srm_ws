@@ -56,6 +56,7 @@ class Ingress(Node):
         self.ego, self.world, self.map_msg, self.route_msg, self.projector = None, None, None, None, None
         self.graph, self.version, self.error = None, 0, ''
         self.observed, self.receipts = {}, {}
+        self.status_hook = None   # vehicle shadow: per-scenario record of the real coordinator status
         self.create_subscription(Odometry, self.topics['odom'], self.on_odom, BEST_EFFORT)
         self.create_subscription(LaneletRoute, self.topics['route'], self.on_route, LATCHED)
         self.create_subscription(LaneletMapBin, self.topics['map'], self.on_map, LATCHED)
@@ -89,6 +90,9 @@ class Ingress(Node):
             except (ValueError, TypeError):
                 self.observed[key] = {'error': 'Malformed live status'}
             self.receipts[key] = time.monotonic()
+            observed = self.observed[key]
+        if key == 'algorithm' and self.status_hook is not None:
+            self.status_hook(observed)
 
     def on_odom(self, msg):
         self.raw['odom'] = msg
@@ -398,7 +402,17 @@ class Backend(Node):
         result = dict(self.evaluation.get('algorithm') or {}) if self.evaluation.get('session') == self.session else {}
         result['message_path'] = 'independent ROS node; subscriptions only'
         result['evaluation_age_s'] = mono-self.evaluation_receipt
+        delivery = getattr(self, 'vehicle_shadow_delivery', None)
+        if delivery is not None:
+            delivery.record.poll(self.engine.state, self.engine.log_directory, self.engine.t0, mono,
+                                 **self.record_ids())
+            delivery.record.evaluator(result, mono)
         return result
+
+    def record_ids(self):
+        config = self.engine.config
+        return dict(session=self.session, scenario=getattr(config, 'scenario', None),
+                    station_id=getattr(config, 'station_id', None))
 
     def publish_context(self, ego, world):
         try:
@@ -490,6 +504,9 @@ class Backend(Node):
 
     def status(self):
         with self.lock:
+            if getattr(self, 'vehicle_shadow_delivery', None) is not None:
+                self.vehicle_shadow_delivery.record.poll(self.engine.state, self.engine.log_directory,
+                                                         getattr(self.engine, 't0', None), **self.record_ids())
             self.verify_isolation()
             ego, world, observed, receipts, error = self.ingress.snapshot()
             self.publish_context(ego, world)
@@ -614,6 +631,8 @@ def main(argv=None):
                 backend.engine.finish('Backend shutdown', canceled=True)
         for executor in (ex_shadow, ex_live):
             executor.shutdown(timeout_sec=3.)
+        if backend and backend.vehicle_shadow_delivery:
+            backend.vehicle_shadow_delivery.record.close()
         for node in (backend, ingress):
             if node:
                 node.destroy_node()

@@ -17,7 +17,13 @@ def start(context):
     vehicle, replica, shadow = (int(get(n)) for n in ('vehicle_domain', 'replica_domain', 'shadow_domain'))
     V.domains(vehicle, replica, shadow)
     station = V.station_id(get('station_id'))
-    path, _ = V.verify_test_input()
+    hypothetical = get('hypothetical_evaluation')
+    if hypothetical not in ('true', 'false'):
+        raise RuntimeError('hypothetical_evaluation must be true or false. Nothing was started.')
+    if hypothetical == 'true' and replica != V.DEFAULT_REPLICA_DOMAIN:
+        raise RuntimeError(f'hypothetical_evaluation requires replica domain {V.DEFAULT_REPLICA_DOMAIN} '
+                           '(the dedicated test profile pins it). Nothing was started.')
+    path, _ = V.verify_test_input(V.test_input_path(hypothetical == 'true'))
     prefix = os.path.join(get_package_prefix('vehicle_test_tools'), 'lib', 'vehicle_test_tools')
     common = ['--mode', 'shadow', '--live-domain', str(replica), '--shadow-domain', str(shadow),
               '--params-file', str(path)]
@@ -38,4 +44,6 @@ def generate_launch_description():
         DeclareLaunchArgument('shadow_domain', default_value='191'),
         DeclareLaunchArgument('station_id', default_value='0xf0000001'),
         DeclareLaunchArgument('log_root', default_value=''),
+        DeclareLaunchArgument('hypothetical_evaluation', default_value='false',
+                              description='must match the coordinator launch (same verified test input)'),
         OpaqueFunction(function=start)])
