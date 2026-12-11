@@ -14,7 +14,11 @@ from vehicle_test_tools.model import Config
 
 @pytest.fixture
 def production_profile():
-    return Path(get_package_share_directory('cuip_v2x_emergency_yield'))/'config/vehicle_ev_classifier.yaml'
+    # 05ccd09 retired vehicle_ev_classifier.yaml into vehicle_in_lane_stop.yaml (same values,
+    # lateral off); use whichever the installed algorithm provides.
+    root = Path(get_package_share_directory('cuip_v2x_emergency_yield'))/'config'
+    legacy = root/'vehicle_ev_classifier.yaml'
+    return legacy if legacy.exists() else root/'vehicle_in_lane_stop.yaml'
 
 
 def test_production_config_objects_match_actual_node_parameter_mapping(production_profile, monkeypatch):

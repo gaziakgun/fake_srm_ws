@@ -4,13 +4,39 @@ This document describes a later reproducible shadow setup, not deployment approv
 The active closed-course vehicle adapter is disabled. No production configuration,
 map, vehicle profile, freeze tag or remote branch is changed by this work.
 
-## Exact application sources
+## Physical-vehicle SHADOW integration (XM1): required Emergency Yield commit
+
+The XM1 SHADOW test path ([VEHICLE_SHADOW_INTEGRATION.md](VEHICLE_SHADOW_INTEGRATION.md))
+requires exactly this reviewed Emergency Yield commit. It supersedes the 69acab6 algorithm
+pin below for that path; 69acab6 remains the pin of the earlier observation-only evidence.
+
+| Item | Value |
+|---|---|
+| Repository | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` |
+| Branch | `feature/vehicle-deployment-hardening` (draft PR #4, not merged) |
+| Required commit | `05ccd09cbf44721d5621682768fff1127870af7d` |
+| XM1 checkout | `/home/cav/autoware/src/external/cuip_v2x_emergency_yield`, built into `/home/cav/autoware/install` |
+| Production `config/vehicle_shadow.yaml` sha256 | `c4ce3b583eaf440fb1ed63ad55a5d01b613cdd09194fe8443254af0a51f70206` (enforced at runtime by `vehicle_shadow.PRODUCTION_SHADOW_SHA256`) |
+| Test input `vehicle_shadow_test_input.yaml` sha256 | `5495497b0080039ab5e4bbf68a353eaa29769886d6e4f1bc3f68256f69873c88` |
+| Runtime sources at that commit | `vehicle-shadow-yield-source.sha256` (48 files, paths relative to the repository root, generated with `git archive` of the commit) |
+| Panel repository / branch | `https://github.com/gaziakgun/fake_srm_ws.git`, `feature/vehicle-shadow-integration`; record the reviewed commit with `git rev-parse HEAD` |
+| XM1 panel checkout | `/home/cav/autoware/src/external/fake_srm_ws`, three packages built into `/home/cav/autoware/install` |
+
+Read-only verification on XM1:
+
+```bash
+cd /home/cav/autoware/src/external/cuip_v2x_emergency_yield
+git rev-parse HEAD        # 05ccd09cbf44721d5621682768fff1127870af7d
+sha256sum --check --quiet /home/cav/autoware/src/external/fake_srm_ws/deployment/vehicle-shadow-yield-source.sha256 && echo OK
+```
+
+## Exact application sources (observation-only panel evidence, historical)
 
 | Workspace role | Repository | Branch | Required commit |
 |---|---|---|---|
 | New panel/generator delivery/evaluator/preflight package | `https://github.com/gaziakgun/fake_srm_ws.git` | `feature/vehicle-test-panel` | The commit containing this lock; implementation base `fd2e3fbed442d3d601cbf37a42f4f51251f4b330`; exact panel sources in `panel-source.sha256` |
 | Existing generator libraries and action interfaces | same repository | local `main` | `878c15fd814e96698f3d3044886d89e10abdff93` |
-| Evaluator's algorithm libraries | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` | `feature/ev-pullover` | `69acab6067e5b7c331a4cabd985879f89a74dd9c` |
+| Evaluator's algorithm libraries | `https://github.com/gaziakgun/cuip_v2x_emergency_yield.git` | `feature/ev-pullover` | `69acab6067e5b7c331a4cabd985879f89a74dd9c` (observation-only evidence; the XM1 SHADOW path requires `05ccd09cbf44721d5621682768fff1127870af7d`, see above) |
 | Existing base V2X algorithm underlay | same algorithm repository | `feature/ev-classifier` | `780f28ffad69f248778923c58ca0289b3c6341ab` |
 
 The latter algorithm overlay must win package resolution. The production ROS yield
