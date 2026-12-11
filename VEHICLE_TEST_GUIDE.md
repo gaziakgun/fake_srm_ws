@@ -10,6 +10,14 @@ The next connection to an independently running yield node is described in
 It is a transport-only proposal; simulator forwarding and vehicle delivery are not
 implemented or enabled by these startup commands.
 
+Physical-vehicle SHADOW tests (XM1) use a separate, isolated path: a subscribe-only
+context relay, a passive coordinator in a localhost replica domain and dedicated
+observation topics. See [VEHICLE_SHADOW_INTEGRATION.md](deployment/VEHICLE_SHADOW_INTEGRATION.md).
+Active vehicle delivery remains disabled.
+
+`vehicle_ev_classifier.yaml` was retired in cuip_v2x_emergency_yield 05ccd09; the commands
+below use its successor `vehicle_in_lane_stop.yaml` (same classifier, lateral actions off).
+
 ## Observation-only controls and scenario behavior
 
 The existing `vehicle_test_tools` panel already implements the observation-only
@@ -84,7 +92,7 @@ Optional read-only preflight, using the same algorithm YAML as the backend:
 ```bash
 /home/gazi/v2x_emergency_ws/vehicle_panel_ws/src/fake_srm_ws/tools/vehicle_test_panel/run_vehicle_test_preflight.sh \
   --live-domain 0 --shadow-domain 191 \
-  --params-file /home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_ev_classifier.yaml \
+  --params-file /home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_in_lane_stop.yaml \
   --allow-test-stations
 ```
 
@@ -93,7 +101,7 @@ Terminal 1 — shared generator and isolated evaluator only:
 ```bash
 /home/gazi/v2x_emergency_ws/vehicle_panel_ws/src/fake_srm_ws/tools/vehicle_test_panel/run_vehicle_test_backend.sh \
   profile:=shadow live_domain:=0 shadow_domain:=191 \
-  params_file:=/home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_ev_classifier.yaml \
+  params_file:=/home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_in_lane_stop.yaml \
   allow_test_stations:=true fault_profile:=none \
   log_root:=/home/gazi/v2x_emergency_ws/validation/vehicle_shadow_runs
 ```
@@ -378,7 +386,7 @@ Run the read-only preflight first (substitute that domain if it is not 0):
 ```bash
 /home/gazi/v2x_emergency_ws/vehicle_panel_ws/src/fake_srm_ws/tools/vehicle_test_panel/run_vehicle_test_preflight.sh \
   --live-domain 0 --shadow-domain 191 --timeout 5 \
-  --params-file /home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_ev_classifier.yaml \
+  --params-file /home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_in_lane_stop.yaml \
   --allow-test-stations
 ```
 
@@ -395,7 +403,7 @@ Backend/evaluator terminal (launch starts two independent processes):
 ```bash
 /home/gazi/v2x_emergency_ws/vehicle_panel_ws/src/fake_srm_ws/tools/vehicle_test_panel/run_vehicle_test_backend.sh \
   profile:=shadow live_domain:=0 shadow_domain:=191 \
-  params_file:=/home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_ev_classifier.yaml \
+  params_file:=/home/gazi/ev_pullover_ws/src/cuip_v2x_emergency_yield/config/vehicle_in_lane_stop.yaml \
   allow_test_stations:=true fault_profile:=none \
   log_root:=/home/gazi/v2x_emergency_ws/validation/vehicle_shadow_runs
 ```

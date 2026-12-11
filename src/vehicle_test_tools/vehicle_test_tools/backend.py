@@ -56,6 +56,7 @@ class Ingress(Node):
         self.ego, self.world, self.map_msg, self.route_msg, self.projector = None, None, None, None, None
         self.graph, self.version, self.error = None, 0, ''
         self.observed, self.receipts = {}, {}
+        self.status_hook = None   # vehicle shadow: per-scenario record of the real coordinator status
         self.create_subscription(Odometry, self.topics['odom'], self.on_odom, BEST_EFFORT)
         self.create_subscription(LaneletRoute, self.topics['route'], self.on_route, LATCHED)
         self.create_subscription(LaneletMapBin, self.topics['map'], self.on_map, LATCHED)
@@ -89,6 +90,9 @@ class Ingress(Node):
             except (ValueError, TypeError):
                 self.observed[key] = {'error': 'Malformed live status'}
             self.receipts[key] = time.monotonic()
+            observed = self.observed[key]
+        if key == 'algorithm' and self.status_hook is not None:
+            self.status_hook(observed)
 
     def on_odom(self, msg):
         self.raw['odom'] = msg
@@ -167,7 +171,7 @@ class Ingress(Node):
 
 
 class Backend(Node):
-    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none', simulator_station_id=None):
+    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none', simulator_station_id=None, vehicle_shadow=None):
         # Refuse disabled/tampered profiles before Node creates any ROS endpoints.
         self.profile = OperatingProfile(mode)
         self.profile.require_enabled()
@@ -180,6 +184,17 @@ class Backend(Node):
                 raise ValueError('Simulator configuration must explicitly allow the bound station ID')
             if mode != 'simulation-validation' or fault_profile != 'none':
                 raise ValueError('Simulator delivery requires simulation-validation and fault_profile=none')
+        if vehicle_shadow is not None:
+            # (station, vehicle_domain): physical-vehicle SHADOW only (vehicle_shadow.py).
+            if simulator_station_id is not None:
+                raise ValueError('Simulator and vehicle shadow delivery are mutually exclusive')
+            from .vehicle_shadow_delivery import validate_environment
+            from . import vehicle_shadow as VS
+            validate_environment(vehicle_shadow[1], ingress.context.get_domain_id(), context.get_domain_id())
+            VS.station_id(vehicle_shadow[0])
+            VS.verify_test_input(self.configuration.path)
+            if mode != 'shadow' or fault_profile != 'none':
+                raise ValueError('Vehicle shadow delivery requires the shadow profile and fault_profile=none')
         super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self.ingress = ingress
@@ -219,6 +234,15 @@ class Backend(Node):
         if simulator_station_id is not None:
             from .simulator_delivery import SimulatorDelivery
             self.simulator_delivery = SimulatorDelivery(self, ingress.context, simulator_station_id)
+        self.vehicle_shadow_delivery = None
+        if vehicle_shadow is not None:
+            from .vehicle_shadow_delivery import VehicleShadowDelivery
+            self.vehicle_shadow_delivery = VehicleShadowDelivery(self, ingress.context, *vehicle_shadow)
+
+    @property
+    def observation_delivery(self):
+        """The single configured target delivery (simulator or vehicle shadow), else None."""
+        return getattr(self, 'simulator_delivery', None) or getattr(self, 'vehicle_shadow_delivery', None)
 
     def create_publisher(self, kind, topic, *args, **kwargs):
         if topic not in ('/parameter_events', P.SRM, P.BSM, P.SIM_SRM, P.SIM_BSM, P.MARKERS, P.STATUS, P.CONTEXT_MARKERS, P.MAP_MARKERS, *P.SHADOW_LIVE.values()):
@@ -246,8 +270,8 @@ class Backend(Node):
             error = 'Live ingress unexpectedly has an outbound endpoint'
         if self.context.get_domain_id() == self.ingress.context.get_domain_id():
             error = 'Live/shadow contexts share a DDS domain'
-        if self.simulator_delivery:
-            error = error or self.simulator_delivery.check()
+        if self.observation_delivery:
+            error = error or self.observation_delivery.check()
         self.engine.isolation_error = error
         self.graph_ok_time = time.monotonic()
         return error
@@ -289,8 +313,8 @@ class Backend(Node):
                 self.verify_isolation()
                 ego, world, _, _, _ = self.ingress.snapshot()
                 config = self.config(request)
-                if self.simulator_delivery and config.station_id != self.simulator_delivery.station:
-                    raise ValueError('Scenario station ID differs from simulator delivery binding')
+                if self.observation_delivery and config.station_id != self.observation_delivery.station:
+                    raise ValueError('Scenario station ID differs from the delivery station binding')
                 if not self.configuration.permits(config.station_id):
                     raise ValueError('Production monitored_station_ids excludes the reserved test station; explicit allow_test_stations is required')
                 if self.require_evaluator and (time.monotonic()-self.evaluation_receipt > 1. or not self.evaluation.get('ready')
@@ -378,7 +402,17 @@ class Backend(Node):
         result = dict(self.evaluation.get('algorithm') or {}) if self.evaluation.get('session') == self.session else {}
         result['message_path'] = 'independent ROS node; subscriptions only'
         result['evaluation_age_s'] = mono-self.evaluation_receipt
+        delivery = getattr(self, 'vehicle_shadow_delivery', None)
+        if delivery is not None:
+            delivery.record.poll(self.engine.state, self.engine.log_directory, self.engine.t0, mono,
+                                 **self.record_ids())
+            delivery.record.evaluator(result, mono)
         return result
+
+    def record_ids(self):
+        config = self.engine.config
+        return dict(session=self.session, scenario=getattr(config, 'scenario', None),
+                    station_id=getattr(config, 'station_id', None))
 
     def publish_context(self, ego, world):
         try:
@@ -470,6 +504,9 @@ class Backend(Node):
 
     def status(self):
         with self.lock:
+            if getattr(self, 'vehicle_shadow_delivery', None) is not None:
+                self.vehicle_shadow_delivery.record.poll(self.engine.state, self.engine.log_directory,
+                                                         getattr(self.engine, 't0', None), **self.record_ids())
             self.verify_isolation()
             ego, world, observed, receipts, error = self.ingress.snapshot()
             self.publish_context(ego, world)
@@ -484,6 +521,7 @@ class Backend(Node):
             current_lanelet = lanes[0][1] if lanes else None
             state = dict(session=self.session, started_utc=self.started_utc,
                 simulator_delivery=self.simulator_delivery.report() if self.simulator_delivery else None,
+                vehicle_shadow_delivery=self.vehicle_shadow_delivery.report() if self.vehicle_shadow_delivery else None,
                 evaluator=self.evaluation, evaluator_age_s=now-self.evaluation_receipt,
                 configuration=self.configuration.report(),
                 current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode=self.profile.mode,
@@ -520,9 +558,25 @@ def arguments(argv=None):
     parser.add_argument('--allow-test-stations', action='store_true')
     parser.add_argument('--simulator-delivery', action='store_true')
     parser.add_argument('--station-id', type=lambda value: int(value, 0))
+    parser.add_argument('--vehicle-shadow-delivery', action='store_true',
+                        help='physical-vehicle SHADOW test: --live-domain is the localhost REPLICA domain')
+    parser.add_argument('--vehicle-domain', type=int, default=None)
     result = parser.parse_args(argv)
     OperatingProfile(result.mode).require_enabled()
     P.domains(result.live_domain, result.shadow_domain, result.mode)
+    if result.vehicle_shadow_delivery:
+        from . import vehicle_shadow as VS
+        if result.simulator_delivery:
+            raise ValueError('Simulator and vehicle shadow delivery are mutually exclusive')
+        if result.mode != 'shadow' or result.fault_profile != 'none':
+            raise ValueError('Vehicle shadow delivery requires --mode shadow and fault_profile=none')
+        if result.vehicle_domain is None or not result.params_file:
+            raise ValueError('Vehicle shadow delivery requires --vehicle-domain and the test --params-file')
+        VS.domains(result.vehicle_domain, result.live_domain, result.shadow_domain)
+        VS.station_id(result.station_id)
+        return result
+    if result.vehicle_domain is not None:
+        raise ValueError('--vehicle-domain requires --vehicle-shadow-delivery')
     if result.simulator_delivery:
         from .simulator_delivery import station_id
         station_id(result.station_id)
@@ -556,10 +610,12 @@ def main(argv=None):
         backend = Backend(shadow, ingress, options.log_root,
                           AlgorithmConfiguration(options.params_file, options.config_node, options.allow_test_stations),
                           mode=options.mode, fault_profile=options.fault_profile,
-                          simulator_station_id=options.station_id if options.simulator_delivery else None)
+                          simulator_station_id=options.station_id if options.simulator_delivery else None,
+                          vehicle_shadow=(options.station_id, options.vehicle_domain)
+                          if options.vehicle_shadow_delivery else None)
         ex_live.add_node(ingress)
-        if backend.simulator_delivery:
-            ex_live.add_node(backend.simulator_delivery.sink)
+        if backend.observation_delivery:
+            ex_live.add_node(backend.observation_delivery.sink)
         ex_shadow.add_node(backend)
         for executor in (ex_live, ex_shadow):
             thread = threading.Thread(target=executor.spin, daemon=True)
@@ -575,11 +631,13 @@ def main(argv=None):
                 backend.engine.finish('Backend shutdown', canceled=True)
         for executor in (ex_shadow, ex_live):
             executor.shutdown(timeout_sec=3.)
+        if backend and backend.vehicle_shadow_delivery:
+            backend.vehicle_shadow_delivery.record.close()
         for node in (backend, ingress):
             if node:
                 node.destroy_node()
-        if backend and backend.simulator_delivery:
-            backend.simulator_delivery.sink.destroy_node()
+        if backend and backend.observation_delivery:
+            backend.observation_delivery.sink.destroy_node()
         for context in (shadow, live):
             if context.ok():
                 context.shutdown()

@@ -13,4 +13,5 @@ setup(name='vehicle_test_tools', version='0.1.0', packages=['vehicle_test_tools'
           'vehicle_test_backend = vehicle_test_tools.backend:main',
           'vehicle_test_evaluator = vehicle_test_tools.evaluator:main',
           'vehicle_test_preflight = vehicle_test_tools.preflight:main',
-          'vehicle_test_panel = vehicle_test_tools.panel:main']})
+          'vehicle_test_panel = vehicle_test_tools.panel:main',
+          'vehicle_test_context_relay = vehicle_test_tools.vehicle_context_relay:main']})
