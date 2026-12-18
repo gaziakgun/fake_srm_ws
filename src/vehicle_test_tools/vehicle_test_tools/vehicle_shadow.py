@@ -82,6 +82,10 @@ COORDINATOR_PUBLISHERS = {'/v2x/emergency_yield/status', '/v2x/emergency_yield/h
                           '/v2x/emergency_yield/shoulder_candidates',
                           '/v2x/emergency_yield/shadow/planning_factors',
                           '/v2x/emergency_yield/shadow/virtual_wall', '/rosout', '/parameter_events'}
+# Latched stop-acknowledgment fault topic of the coordinator (cuip_v2x_emergency_yield >= 48912c7,
+# stop_supervision.FAULT_TOPIC). Allowed for the coordinator node only, as exactly one String
+# publisher; absent in 638e278. No other node and no other topic gain an exception.
+COORDINATOR_FAULT_TOPIC = '/v2x/emergency_yield/faults'
 SUPERVISOR_PUBLISHERS = {'/v2x/emergency_yield/supervisor/status', '/diagnostics', '/rosout',
                          '/parameter_events'}
 ROS_INFRASTRUCTURE = {'/rosout', '/parameter_events'}
@@ -233,7 +237,8 @@ def replica_graph_error(node, coordinator_status=None, coordinator_age=None, hyp
     unknown = sorted(n for n in plain if n not in approved and not OBSERVER_NODE.fullmatch(n))
     if unknown:
         return 'Unapproved replica-domain nodes (bridges, Autoware, radio or second coordinator): ' + ', '.join(unknown)
-    allowed = {'emergency_yield': COORDINATOR_PUBLISHERS, 'emergency_yield_supervisor': SUPERVISOR_PUBLISHERS,
+    allowed = {'emergency_yield': COORDINATOR_PUBLISHERS | {COORDINATOR_FAULT_TOPIC},
+               'emergency_yield_supervisor': SUPERVISOR_PUBLISHERS,
                MIRROR_NODE: set(CONTEXT_TOPICS) | {RELAY_STATUS}, SINK_NODE: set(TARGETS.values()),
                'vehicle_test_live_reader': set()}
     for name, ns in names:
@@ -260,6 +265,11 @@ def replica_graph_error(node, coordinator_status=None, coordinator_age=None, hyp
     error = context_publishers_error(node)
     if error:
         return error
+    faults = node.get_publishers_info_by_topic(COORDINATOR_FAULT_TOPIC)
+    if faults and (len(faults) != 1 or faults[0].node_name != 'emergency_yield'
+                   or faults[0].topic_type != 'std_msgs/msg/String'):
+        return ('Coordinator fault topic must have exactly the coordinator as its String publisher: '
+                + COORDINATOR_FAULT_TOPIC + ' (' + ', '.join(f'{f.node_name} {f.topic_type}' for f in faults) + ')')
     for topic in TARGETS.values():
         pubs = node.get_publishers_info_by_topic(topic)
         if len(pubs) != 1 or pubs[0].node_name != SINK_NODE or pubs[0].topic_type != 'std_msgs/msg/String':

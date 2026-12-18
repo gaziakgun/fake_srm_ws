@@ -69,7 +69,11 @@ any fails, the message is dropped and new goals are refused:
 2. The replica graph (`replica_graph_error`) has exactly one each of `emergency_yield`,
    `emergency_yield_supervisor`, the mirror, the sink and the live reader. The only other
    nodes allowed are `launch_ros_*` and `_ros2cli_*` observers. In addition:
-   * each node publishes only its allow-listed topics;
+   * each node publishes only its allow-listed topics. The one exception added for
+     cuip_v2x_emergency_yield ≥ 48912c7 (yield 7bccd21) is the coordinator's latched
+     `/v2x/emergency_yield/faults`. It is allowed only for `emergency_yield`, only as exactly one
+     `std_msgs/msg/String` publisher, and it may be absent (638e278). No other node or topic
+     gains an exception;
    * no node holds a service client;
    * no vehicle-control service or publisher exists;
    * nothing uses `/v2x/srm` or `/v2x/bsm`;

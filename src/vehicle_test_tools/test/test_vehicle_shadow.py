@@ -175,6 +175,15 @@ PROBLEMS = {
     'mirror_missing': lambda g: g.nodes.pop(V.MIRROR_NODE),
     'coordinator_unsubscribed': lambda g: g.nodes['emergency_yield']['subs'].discard(V.TARGETS['srm']),
     'autoware_node_in_replica': lambda g: g.nodes.__setitem__('vehicle_cmd_gate', node()),
+    # Coordinator fault topic (yield >= 48912c7): only the coordinator, only that topic, only String.
+    'fault_topic_from_supervisor': lambda g: g.nodes['emergency_yield_supervisor']['pubs'].add(V.COORDINATOR_FAULT_TOPIC),
+    'fault_topic_from_mirror': lambda g: g.nodes[V.MIRROR_NODE]['pubs'].add(V.COORDINATOR_FAULT_TOPIC),
+    'fault_topic_unknown_node': lambda g: g.nodes.__setitem__('fault_bridge', node(pubs={V.COORDINATOR_FAULT_TOPIC})),
+    'fault_topic_wrong_type': lambda g: (g.nodes['emergency_yield']['pubs'].add(V.COORDINATOR_FAULT_TOPIC),
+                                         g.types.__setitem__(('emergency_yield', V.COORDINATOR_FAULT_TOPIC),
+                                                             'std_msgs/msg/Int32')),
+    'fault_topic_lookalike': lambda g: g.nodes['emergency_yield']['pubs'].add('/v2x/emergency_yield/faults_extra'),
+    'fault_topic_other_namespace': lambda g: g.nodes['emergency_yield']['pubs'].add('/v2x/emergency_yield/x/faults'),
 }
 
 
@@ -186,6 +195,23 @@ def test_approved_replica_graph_and_observers_pass():
     assert V.replica_graph_error(graph) == ''
     assert V.replica_graph_error(graph, passive_status(), .1) == ''
     assert V.replica_graph_error(graph, passive_status(execute_actions=True), .1)
+
+
+def test_coordinator_fault_topic_is_the_only_new_exception():
+    """Yield >= 48912c7 publishes the latched /v2x/emergency_yield/faults from the coordinator: allowed
+    for that node, present or absent (638e278), and nothing else changes."""
+    graph = FakeGraph()
+    graph.nodes['emergency_yield']['pubs'].add(V.COORDINATOR_FAULT_TOPIC)
+    assert V.replica_graph_error(graph) == ''
+    graph.nodes['emergency_yield']['pubs'].discard(V.COORDINATOR_FAULT_TOPIC)
+    assert V.replica_graph_error(graph) == ''
+    assert V.COORDINATOR_FAULT_TOPIC not in V.COORDINATOR_PUBLISHERS | V.SUPERVISOR_PUBLISHERS
+    assert V.COORDINATOR_PUBLISHERS == {'/v2x/emergency_yield/status', '/v2x/emergency_yield/heartbeat',
+                                        '/v2x/emergency_yield/shoulder_candidates',
+                                        '/v2x/emergency_yield/shadow/planning_factors',
+                                        '/v2x/emergency_yield/shadow/virtual_wall', '/rosout', '/parameter_events'}
+    assert V.SUPERVISOR_PUBLISHERS == {'/v2x/emergency_yield/supervisor/status', '/diagnostics', '/rosout',
+                                       '/parameter_events'}
 
 
 @pytest.mark.parametrize('problem', sorted(PROBLEMS))
