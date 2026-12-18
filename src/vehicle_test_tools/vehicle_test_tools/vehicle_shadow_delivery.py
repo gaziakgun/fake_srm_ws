@@ -121,5 +121,6 @@ class VehicleShadowDelivery(SimulatorDelivery):
                     vehicle_domain=self.vehicle_domain, replica_domain=self.sink.context.get_domain_id(),
                     topics=V.TARGETS, sent=dict(self.sent), rejected=self.rejected, error=self.error,
                     relay_ok=bool(relay.get('ok')), relay_error=relay.get('error'),
-                    relay_topics=relay.get('topics'), hypothetical_evaluation_requested=self.hypothetical,
+                    relay_topics=relay.get('topics'), relay_gate_trust=relay.get('gate_trust'),
+                    hypothetical_evaluation_requested=self.hypothetical,
                     record=self.record.report())

@@ -36,6 +36,8 @@ command can reach XM1's operational ROS graph.
 * **SHADOW (191)**: the existing panel stack, unchanged.
 * No DDS entity is in two domains. The only cross-domain link is the tap's stdout pipe into
   the mirror's stdin; the tap never reads anything.
+* `is_stopped` is relayed only while the tap trusts the vehicle's command gate. See
+  [Gate identity across the relay](#gate-identity-across-the-relay-h2-s2-2026-12-18).
 
 Synthetic observations exist only on
 `/v2x_vehicle_test/vehicle_shadow/observations/{srm,bsm}` in the replica domain and on the
@@ -52,7 +54,8 @@ range `0xF0000000..0xFFFFFFFF`.
 | Test-domain environment | `test_domain_env`, launches, backend/evaluator/panel `main()` | every replica/shadow process drops `CYCLONEDDS_URI` and sets `ROS_LOCALHOST_ONLY=1`; the coordinator launch refuses outright if the file is set |
 | One-way pipe | supervisor `Popen` | tap `stdin=/dev/null`, mirror `stdout=/dev/null`; the tap never reads; the mirror refuses subscriptions |
 | Tap | `run_tap`, `PassiveNode` | any own publisher/client/service appears; a second tap exists; pipe breaks → exit 3 |
-| Mirror | `run_mirror` | not replica domain / not localhost / custom DDS file; corrupt frame; tap status stale > 1.5 s or tap error → `ok:false`; EOF → exit 4 |
+| Mirror | `run_mirror` | not replica domain / not localhost / custom DDS file; corrupt frame (also a pre-S2 `EYR1` peer, or `is_stopped` outside a gate-session frame); tap status stale > 1.5 s or tap error → `ok:false`; EOF → exit 4 |
+| Gate identity (S2) | `gate_identity.GateTap` / `GateMirror` | the vehicle domain does not show exactly one RELIABLE + TRANSIENT_LOCAL `IsStopped` publisher with a non-zero GID; a publisher change; a sample whose receipt-time graph disagrees; tap or mirror stall; stale tap gate state (> 1.2 s); any relay error → the replica `is_stopped` publisher is withdrawn |
 | Supervisor | `vehicle_context_relay.main` | either child exits → stops the other, exits 1 |
 | Test input | `verify_test_input` (launches, backend) | installed `vehicle_shadow.yaml` sha256 ≠ `c4ce3b58…0206` (05ccd09); test input differs from it beyond `srm_topic`, `bsm_topic`, `station_id`, `monitored_station_ids`; not shadow/`execute_actions: false`; reads `/v2x/srm`/`/v2x/bsm` |
 | Coordinator launch | `vehicle_shadow_coordinator.launch.py` | not replica domain, localhost, no URI; no `vehicle_model`. Forces `execute_actions:=false deployment_profile:=shadow authorize_active:=''`, pull-over off |
@@ -70,7 +73,8 @@ any fails, the message is dropped and new goals are refused:
    * no node holds a service client;
    * no vehicle-control service or publisher exists;
    * nothing uses `/v2x/srm` or `/v2x/bsm`;
-   * every context topic has exactly the mirror as its publisher;
+   * every context topic has exactly the mirror as its publisher (a withdrawn `is_stopped`
+     refuses, with the reason "Vehicle gate state withdrawn by the context relay");
    * each dedicated observation topic has exactly the sink as publisher and exactly
      `emergency_yield` as subscriber.
 3. The coordinator reports `execution_mode`/`deployment_profile` `shadow`,
@@ -128,6 +132,68 @@ Neither the panel nor the coordinator can send vehicle control requests:
 
 During the test, `requested_sources` must never contain `cuip_v2x_emergency_yield`, and the
 stamp must stay zero unless some other, operational source sets a stop.
+
+## Gate identity across the relay (H2 S2, 2026-12-18)
+
+The replica copy of `/control/vehicle_cmd_gate/is_stopped` is stop-ownership evidence for the
+coordinator and supervisor. They trust it only from exactly one RELIABLE + TRANSIENT_LOCAL
+publisher with a non-zero GID, and treat a publisher change as a new gate session (yield
+7bccd21). In the replica, that publisher is always the mirror. Before S2, a duplicate, replaced or
+restarted gate in the vehicle domain was therefore invisible to those checks: in the 2dbcc68
+contrast run, a foreign publisher's sample reached the replica on the unchanged mirror publisher,
+and the 7bccd21 supervisor accepted it as trusted gate state.
+
+S2 (`gate_identity.py`) checks the real gate's identity where it is visible, in the vehicle
+domain, and reproduces it in the replica as publisher lifetime:
+
+* **Tap.** The gate is trusted only while the vehicle graph shows exactly one `is_stopped`
+  publisher that has:
+  * the type `tier4_control_msgs/msg/IsStopped`;
+  * RELIABLE + TRANSIENT_LOCAL QoS;
+  * a non-zero GID.
+
+  The tap checks this every loop (≤ 50 ms) and again at every received sample. Each time trust is
+  established, a new **session** starts with a **new reader**: the tap recreates its `is_stopped`
+  subscription. A session-S sample therefore comes only from a reader created after the tap saw
+  exactly that one publisher. Samples from older readers are dropped, including samples queued
+  from a publisher that has since vanished. Trust ends on any of:
+  * a change of count, GID, QoS or type;
+  * a receipt-time graph mismatch;
+  * a tap stall (> 1 s), or a pipe writer blocked for > 1 s.
+
+  The tap is still subscribe-only: it holds no publisher, client or service.
+* **Pipe.** Frames `GATE` (trust state) and `GATE_DATA` (session number + serialized sample) are
+  in pipe order with the data. The magic is now `EYR2`, so a mixed old/new relay refuses.
+* **Mirror.** It holds no `is_stopped` publisher until a trusted session arrives. Each new
+  session gets a **new** publisher (new GID), so the replica writers see "replaced" and
+  re-verify. The mirror publishes only that session's samples. It **withdraws** the publisher
+  (the replica writers see "disappeared" and mark the gate state unknown) on any of:
+  * untrusted tap state;
+  * tap gate state older than 1.2 s;
+  * its own stall (> 1 s);
+  * any relay error.
+
+  A closed session never reopens, and the mirror never re-sends a stored sample: only a newer tap
+  session restores the gate state.
+* **Status.** `relay_status` adds `gate_trusted` and `gate_trust`, which carries the session, the
+  vehicle GID, the reason, the counters and the tap's view. `ok` keeps its meaning (relay
+  integrity). While the gate state is withdrawn, the delivery refuses with "Vehicle gate state
+  withdrawn by the context relay".
+* **Unchanged.** The other seven context topics are relayed exactly as before. The shadow and
+  hypothetical procedures and their checks are unchanged, apart from the stricter gate rule
+  above.
+
+**Residual: F6 stays OPEN.** rclpy on Humble gives no per-message publisher GID. Attributing a
+sample to a session relies on the DDS graph and reader matching being consistent: a reader created
+after a publisher has left the graph cannot match it. That narrows the window to one property of
+the DDS implementation. It is not a per-message proof. A gate session change during an H2 run
+remains an abort condition.
+
+**Operational facts (development machine, Cyclone DDS, localhost).**
+* A SIGKILLed tap stays in the vehicle-domain graph for about 9.5 s (DDS lease). It has
+  subscriptions only.
+* After a relay interruption, the replica stack must be stopped before the relay restarts: the
+  relay's startup probe refuses an occupied replica domain.
 
 ## XM1 paths
 
@@ -440,6 +506,9 @@ configuration writes the same files without the hypothetical block.
 | Installed `vehicle_shadow.yaml` or the test input differs from the reviewed version | `verify_test_input` (both launches, backend) | refuse to start | report; do not edit files |
 | Tap sees own endpoints, a second tap, or a broken pipe | tap | tap exits 3 → supervisor stops the mirror and exits 1 (`FAIL CLOSED`) | abort |
 | Mirror sees a corrupt frame, pipe EOF or stale tap status | mirror | `relay_status.ok=false`, then exits 4 → supervisor exits 1 | abort |
+| Vehicle gate `is_stopped` publisher missing, duplicated, replaced, restarted, wrong QoS or type | tap (S2) | replica `is_stopped` withdrawn (`gate_trusted: false`, reason in `gate_trust`); delivery refuses; a new trusted gate gets a new replica publisher and its current latched state | abort |
+| Tap stalled > 1 s | tap (S2) | gate session closed; a new session re-reads the gate's latched state through a new reader | none (recorded in `gate_trust.tap.stalls`) |
+| Mirror stalled > 1 s | mirror (S2) | replica `is_stopped` withdrawn and kept withdrawn (a closed session never reopens) | abort; restart the replica stack and the relay |
 | Relay status stale (> 1 s), not ok, or wrong domains | delivery | every message dropped, goals refused | abort |
 | Unexpected node, subscriber, publisher, client, control service/topic, or `/v2x/srm`/`/v2x/bsm` in the replica | `replica_graph_error` | messages dropped, goals refused while present | abort unless you caused it |
 | Coordinator not passive SHADOW, `violation_count` > 0, or status/heartbeat > 1 s old | delivery | messages dropped, goals refused | abort; report |

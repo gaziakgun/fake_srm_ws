@@ -44,6 +44,7 @@ CONTEXT = (
     ('/control/vehicle_cmd_gate/is_stopped', 'tier4_control_msgs/msg/IsStopped', True),
 )
 CONTEXT_TOPICS = tuple(t for t, _, _ in CONTEXT)
+GATE_TOPIC = '/control/vehicle_cmd_gate/is_stopped'   # relayed per trusted gate session (gate_identity.py)
 
 # Interfaces through which anything could act on a vehicle. None may have a publisher or a
 # server in the replica domain, and no replica node may hold a client of any service.
@@ -208,6 +209,18 @@ def relay_status_error(status, age_s, vehicle_domain, replica_domain):
     return ''
 
 
+def context_publishers_error(node):
+    """Every context topic is published only by the context mirror. The mirror withdraws the gate's
+    is_stopped while the vehicle gate is not trusted (gate_identity.py): delivery then refuses."""
+    for topic in CONTEXT_TOPICS:
+        pubs = node.get_publishers_info_by_topic(topic)
+        if topic == GATE_TOPIC and not pubs:
+            return 'Vehicle gate state withdrawn by the context relay (vehicle gate not trusted): ' + topic
+        if len(pubs) != 1 or pubs[0].node_name != MIRROR_NODE:
+            return 'Vehicle context must come only from the context mirror: ' + topic
+    return ''
+
+
 def replica_graph_error(node, coordinator_status=None, coordinator_age=None, hypothetical=None):
     """Endpoint inventory of the replica domain. Read-only graph queries on ``node``."""
     names = [(n, ns) for n, ns in node.get_node_names_and_namespaces()]
@@ -244,10 +257,9 @@ def replica_graph_error(node, coordinator_status=None, coordinator_age=None, hyp
     for topic in OPERATIONAL_OBSERVATIONS:
         if node.get_publishers_info_by_topic(topic) or node.get_subscriptions_info_by_topic(topic):
             return 'Operational observation topic present in the replica domain: ' + topic
-    for topic in CONTEXT_TOPICS:
-        pubs = node.get_publishers_info_by_topic(topic)
-        if len(pubs) != 1 or pubs[0].node_name != MIRROR_NODE:
-            return 'Vehicle context must come only from the context mirror: ' + topic
+    error = context_publishers_error(node)
+    if error:
+        return error
     for topic in TARGETS.values():
         pubs = node.get_publishers_info_by_topic(topic)
         if len(pubs) != 1 or pubs[0].node_name != SINK_NODE or pubs[0].topic_type != 'std_msgs/msg/String':

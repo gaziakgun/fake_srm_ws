@@ -19,6 +19,12 @@ The pipe is the only connection, and it runs vehicle -> replica only: the tap's 
 /dev/null and the mirror's stdout is /dev/null. The tap never reads anything; nothing in the replica or shadow domain can reach the vehicle domain. If either
 child exits, the other is stopped and the command exits non-zero (fail closed): the
 replica context goes stale and the shadow coordinator's own input timeouts apply.
+
+Gate identity (H2 S2, gate_identity.py): /control/vehicle_cmd_gate/is_stopped is relayed only
+while the tap sees exactly one trusted gate publisher in the vehicle domain. Each trusted gate
+session gets its own reader in the tap and its own publisher in the mirror; loss of trust removes the
+mirror's is_stopped publisher. Gate frames (GATE, GATE_DATA) carry the session, in pipe order with
+the data. All other context topics are relayed exactly as before.
 """
 import argparse
 import json
@@ -30,13 +36,16 @@ import sys
 import threading
 import time
 
+from . import gate_identity as G
 from . import vehicle_shadow as V
 
-MAGIC = b'EYR1'
-DATA, STATUS = 0, 1
+MAGIC = b'EYR2'           # EYR1 taps (no gate identity) are refused by this mirror, and vice versa
+DATA, STATUS, GATE, GATE_DATA = 0, 1, 2, 3
 HEADER = struct.Struct('>4sBBI')
+SESSION = struct.Struct('>Q')
 MAX_FRAME = 64 * 1024 * 1024
 STATUS_PERIOD_S = .5
+GATE_INDEX = V.CONTEXT_TOPICS.index(G.GATE_TOPIC)
 
 
 def frame(kind, index, payload):
@@ -50,13 +59,33 @@ def read_frame(stream):
     if len(head) != HEADER.size:
         raise EOFError('relay pipe closed')
     magic, kind, index, size = HEADER.unpack(head)
-    if magic != MAGIC or kind not in (DATA, STATUS) or size > MAX_FRAME or (
-            kind == DATA and index >= len(V.CONTEXT)):
+    if magic != MAGIC or kind not in (DATA, STATUS, GATE, GATE_DATA) or size > MAX_FRAME or (
+            kind == DATA and index >= len(V.CONTEXT)) or (kind in (GATE, GATE_DATA) and index != 0) or (
+            kind == GATE_DATA and size <= SESSION.size):
         raise ValueError('corrupt relay frame')
     payload = stream.read(size)
     if len(payload) != size:
         raise EOFError('relay pipe closed mid-frame')
     return kind, index, payload
+
+
+def gate_data_frame(session, payload):
+    return frame(GATE_DATA, 0, SESSION.pack(session) + payload)
+
+
+def dispatch(kind, index, payload, *, on_status, on_gate_state, on_gate_data, on_data):
+    """Route one mirror-side frame. The gate topic travels only in GATE_DATA frames with its
+    session; a plain DATA frame for it is a protocol violation (fail closed)."""
+    if kind == STATUS:
+        return on_status(json.loads(payload))
+    if kind == GATE:
+        return on_gate_state(json.loads(payload))
+    if kind == GATE_DATA:
+        (session,) = SESSION.unpack(payload[:SESSION.size])
+        return on_gate_data(session, payload[SESSION.size:])
+    if index == GATE_INDEX:
+        raise ValueError('gate state outside a gate session frame')
+    return on_data(index, payload)
 
 
 def qos(latched):
@@ -114,8 +143,11 @@ def run_tap(vehicle_domain, out):
     node = passive_node_class()(name, enable_rosout=False, start_parameter_services=False,
                                 use_global_arguments=False, parameter_overrides=[],
                                 automatically_declare_parameters_from_overrides=False)
+    from rclpy.qos import ReliabilityPolicy, DurabilityPolicy
     lock, wake = threading.Lock(), threading.Event()
     pending, counts, last = {}, [0]*len(V.CONTEXT), [None]*len(V.CONTEXT)
+    gate, gate_reader = G.GateTap(), [None]
+    loop_time, writer_time = [time.monotonic()], [time.monotonic()]
 
     def receive(index, data):
         with lock:
@@ -124,9 +156,44 @@ def run_tap(vehicle_domain, out):
             last[index] = time.monotonic()
         wake.set()
 
+    def gate_graph():
+        return G.endpoint_trust(node.get_publishers_info_by_topic(G.GATE_TOPIC),
+                                ReliabilityPolicy.RELIABLE, DurabilityPolicy.TRANSIENT_LOCAL)
+
+    def receive_gate(generation, data):
+        gid_now = gate_graph()[0]            # the graph at receipt must still show this session
+        now = time.monotonic()
+        with lock:
+            if now - loop_time[0] > G.STALL_S:
+                gate.stall(now - loop_time[0])   # sample delivered after a stall: not attributable
+            gate.receive(generation, data, gid_now)
+            counts[GATE_INDEX] += 1
+            last[GATE_INDEX] = now
+        wake.set()
+
+    def poll_gate():
+        now = time.monotonic()
+        gap = now - loop_time[0]
+        loop_time[0] = now
+        writer_gap = now - writer_time[0]
+        with lock:
+            if gap > G.STALL_S or writer_gap > G.STALL_S:
+                gate.stall(max(gap, writer_gap))
+                if writer_gap > G.STALL_S:
+                    return               # no new session while the pipe writer is blocked
+            generation = gate.evaluate(*gate_graph())
+        if generation is not None:       # new session: a NEW reader, so nothing queued earlier is taken
+            if gate_reader[0] is not None:
+                node.destroy_subscription(gate_reader[0])
+            gate_reader[0] = node.create_subscription(
+                message_type(V.CONTEXT[GATE_INDEX][1]), G.GATE_TOPIC,
+                lambda d, g=generation: receive_gate(g, d), qos(True), raw=True)
+        wake.set()
+
     for index, (topic, kind, latched) in enumerate(V.CONTEXT):
-        node.create_subscription(message_type(kind), topic, lambda d, i=index: receive(i, d),
-                                 qos(latched), raw=True)
+        if index != GATE_INDEX:          # the gate reader is created per trusted session
+            node.create_subscription(message_type(kind), topic, lambda d, i=index: receive(i, d),
+                                     qos(latched), raw=True)
     failure = []
 
     def check():
@@ -156,19 +223,30 @@ def run_tap(vehicle_domain, out):
         next_status = 0.
         try:
             while rclpy.ok() and not failure:
+                writer_time[0] = time.monotonic()
                 wake.wait(.1)
                 wake.clear()
-                with lock:
+                status = check() if time.monotonic() >= next_status else None
+                with lock:           # gate events and the gate heartbeat in one consistent order
+                    gate_events = gate.drain()
+                    heartbeat = gate.state() if status else None
                     batch = sorted(pending.items())
                     pending.clear()
-                for index, payload in batch:
-                    out.write(frame(DATA, index, payload))
-                if time.monotonic() >= next_status:
-                    status = check()
+                if status:           # first, so the mirror never judges the tap stale between them
+                    status['gate'] = heartbeat
                     out.write(frame(STATUS, 0, json.dumps(status).encode()))
                     next_status = time.monotonic() + STATUS_PERIOD_S
                     if status['error']:
                         failure.append(status['error'])
+                for event in gate_events:
+                    if event[0] == 'state':
+                        out.write(frame(GATE, 0, json.dumps(event[1]).encode()))
+                    else:
+                        out.write(gate_data_frame(event[1], event[2]))
+                for index, payload in batch:
+                    out.write(frame(DATA, index, payload))
+                if status:           # after the drained events: the heartbeat is the newest state
+                    out.write(frame(GATE, 0, json.dumps(heartbeat).encode()))
                 out.flush()
         except (BrokenPipeError, OSError, ValueError) as exc:
             failure.append(f'relay pipe failed: {exc}')
@@ -179,7 +257,12 @@ def run_tap(vehicle_domain, out):
     executor.add_node(node)
     try:
         while rclpy.ok() and thread.is_alive() and not failure:
-            executor.spin_once(timeout_sec=.1)
+            try:
+                poll_gate()
+            except OverflowError as exc:
+                failure.append(str(exc))
+                break
+            executor.spin_once(timeout_sec=.05)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
@@ -211,36 +294,59 @@ def run_mirror(vehicle_domain, replica_domain, shadow_domain, stream):
                   use_global_arguments=False, parameter_overrides=[],
                   automatically_declare_parameters_from_overrides=False)
     types = [message_type(kind) for _, kind, _ in V.CONTEXT]
-    pubs = [Node.create_publisher(node, types[i], topic, qos(latched))
+    # No is_stopped publisher here until the tap reports a trusted gate session (gate_identity.py).
+    pubs = [None if i == GATE_INDEX else Node.create_publisher(node, types[i], topic, qos(latched))
             for i, (topic, _, latched) in enumerate(V.CONTEXT)]
     status_pub = Node.create_publisher(node, String, V.RELAY_STATUS, qos(True))
     lock = threading.Lock()
     state = dict(tap=None, tap_receipt=-float('inf'), forwarded=[0]*len(V.CONTEXT), bytes=[0]*len(V.CONTEXT),
                  rejected=[0]*len(V.CONTEXT), last=[None]*len(V.CONTEXT), error='')
+    gate = G.GateMirror(create=lambda: Node.create_publisher(node, types[GATE_INDEX], G.GATE_TOPIC, qos(True)),
+                        destroy=node.destroy_publisher, publish=lambda pub, payload: pub.publish(payload))
+
+    def type_checked(index, payload):
+        try:
+            deserialize_message(payload, types[index])   # type check; bytes forwarded unchanged
+            return True
+        except Exception:  # noqa: BLE001
+            with lock:
+                state['rejected'][index] += 1
+            return False
+
+    def counted(index, payload):
+        state['forwarded'][index] += 1
+        state['bytes'][index] += len(payload)
+        state['last'][index] = time.monotonic()
+
+    def on_status(tap):
+        with lock:
+            state['tap'], state['tap_receipt'] = tap, time.monotonic()
+
+    def on_gate_state(tap_gate):
+        with lock:
+            gate.on_state(time.monotonic(), tap_gate)
+
+    def on_gate_data(session, payload):
+        if type_checked(GATE_INDEX, payload):
+            with lock:
+                if gate.on_data(session, payload):
+                    counted(GATE_INDEX, payload)
+
+    def on_data(index, payload):
+        if type_checked(index, payload):
+            pubs[index].publish(payload)
+            with lock:
+                counted(index, payload)
 
     def reader():
         try:
             while True:
-                kind, index, payload = read_frame(stream)
-                if kind == STATUS:
-                    tap = json.loads(payload)
-                    with lock:
-                        state['tap'], state['tap_receipt'] = tap, time.monotonic()
-                    continue
-                try:
-                    deserialize_message(payload, types[index])   # type check; bytes forwarded unchanged
-                except Exception:  # noqa: BLE001
-                    with lock:
-                        state['rejected'][index] += 1
-                    continue
-                pubs[index].publish(payload)
-                with lock:
-                    state['forwarded'][index] += 1
-                    state['bytes'][index] += len(payload)
-                    state['last'][index] = time.monotonic()
+                dispatch(*read_frame(stream), on_status=on_status, on_gate_state=on_gate_state,
+                         on_gate_data=on_gate_data, on_data=on_data)
         except (EOFError, ValueError, OSError) as exc:
             with lock:
                 state['error'] = f'relay pipe: {exc}'
+                gate.withdraw(state['error'])
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
@@ -260,9 +366,14 @@ def run_mirror(vehicle_domain, replica_domain, shadow_domain, stream):
                                   rejected=state['rejected'][i],
                                   age_s=None if state['last'][i] is None else round(now-state['last'][i], 3))
                       for i, (topic, _, _) in enumerate(V.CONTEXT)}
+            gate.tick(now, error)        # any relay error, stale tap gate state or stall withdraws
+            gate_trust = gate.status()
+        # ``ok`` keeps its meaning (relay integrity); gate trust is reported beside it. While the
+        # gate state is withdrawn the delivery's replica graph check refuses (fail closed).
         status_pub.publish(String(data=json.dumps(dict(
             ok=not error, error=error, vehicle_domain=vehicle_domain, replica_domain=replica_domain,
             tap=tap, tap_status_age_s=round(age, 3) if age != float('inf') else None, topics=topics,
+            gate_trusted=gate_trust['trusted'], gate_trust=gate_trust,
             one_way='vehicle -> replica via OS pipe; no DDS entity in both domains', wall_time=time.time()))))
         return error
 
