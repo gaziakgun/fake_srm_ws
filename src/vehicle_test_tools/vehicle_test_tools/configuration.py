@@ -181,6 +181,9 @@ class AlgorithmConfiguration:
     def reason(key):
         if key == 'execute_actions' or key.startswith(('native_pull_over.', 'pullover.', 'pull_over.', 'watchdog.')):
             return 'Execution, shoulder screening or watchdog integration unavailable in shadow mode'
+        if key.startswith('shadow_evaluation.'):
+            return ('Real-coordinator hypothetical evaluation switch; the independent evaluator always '
+                    'assumes hypothetical autonomous readiness')
         if key in ('srm_topic', 'bsm_topic', 'ego_topic', 'route_topic', 'trajectory_topic', 'stop_service', 'request_source'):
             return 'Production endpoint deliberately replaced by fixed isolated endpoints'
         return 'Not implemented in the shadow evaluator; no parity claim for this parameter'

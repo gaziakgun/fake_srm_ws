@@ -124,14 +124,20 @@ class Client:
 
 
 class Window(QtWidgets.QWidget):
-    def __init__(self, client):
+    def __init__(self, client, bench=None):
         super().__init__()
         self.client = client
-        self.setWindowTitle('V2X Vehicle Test Panel — ACTIVE INTERFACE DISABLED')
-        self.resize(1050, 850)
+        self.bench = bench          # bench_view.BenchMonitor: BENCH ONLY stop-bridge bench (H2 S4), else None
+        self.setWindowTitle('V2X Vehicle Test Panel — BENCH ONLY — NO PHYSICAL VEHICLE' if bench else
+                            'V2X Vehicle Test Panel — ACTIVE INTERFACE DISABLED')
+        self.resize(1050, 950 if bench else 850)
         layout = QtWidgets.QVBoxLayout(self)
-        title = QtWidgets.QLabel('ISOLATED TEST • SYNTHETIC OBSERVATIONS • NO VEHICLE COMMANDS')
-        title.setStyleSheet('background:#542078;color:white;padding:10px;font-weight:bold')
+        title = QtWidgets.QLabel('BENCH ONLY — NO PHYSICAL VEHICLE • SIMULATED PLANT • REAL AUTOWARE GATE IN '
+                                 'ISOLATED LOCALHOST DOMAINS • SYNTHETIC AMBULANCE' if bench else
+                                 'ISOLATED TEST • SYNTHETIC OBSERVATIONS • NO VEHICLE COMMANDS')
+        title.setStyleSheet('background:#b00020;color:white;padding:10px;font-weight:bold;font-size:15px' if bench
+                            else 'background:#542078;color:white;padding:10px;font-weight:bold')
+        title.setWordWrap(True)
         layout.addWidget(title)
         self.vehicle = QtWidgets.QLabel('Waiting for isolated backend…')
         self.vehicle.setWordWrap(True)
@@ -139,6 +145,9 @@ class Window(QtWidgets.QWidget):
         form = QtWidgets.QFormLayout()
         self.operating_mode = QtWidgets.QComboBox()
         self.operating_mode.addItems(MODES)
+        if bench:
+            self.operating_mode.setCurrentText('simulation-validation')   # the bench generator profile
+            self.operating_mode.setEnabled(False)
         self.operating_mode.currentIndexChanged.connect(self.refresh)
         form.addRow('Operating profile (active vehicle interface disabled)', self.operating_mode)
         self.scenario = QtWidgets.QComboBox()
@@ -201,14 +210,27 @@ class Window(QtWidgets.QWidget):
         for button in (self.start_button, self.cancel_button, clear):
             buttons.addWidget(button)
         layout.addLayout(buttons)
+        if bench:
+            operator = QtWidgets.QHBoxLayout()
+            self.confirm_button = QtWidgets.QPushButton('BENCH operator: confirm resume')
+            self.confirm_button.clicked.connect(self.bench_confirm)
+            self.reset_button = QtWidgets.QPushButton('BENCH operator: reset supervisor latch')
+            self.reset_button.clicked.connect(self.bench_reset)
+            for button in (self.confirm_button, self.reset_button):
+                button.setStyleSheet('background:#ffe0e0;font-weight:bold;padding:6px')
+                operator.addWidget(button)
+            layout.addLayout(operator)
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
         self.tabs = QtWidgets.QTabWidget()
         self.views = {}
-        for name in ('Live EV / timing', 'Shadow algorithm', 'Production monitor (read only)', 'Status / warnings'):
+        names = ('Live EV / timing', 'Shadow algorithm', 'Production monitor (read only)', 'Status / warnings')
+        for name in (('BENCH stop path',) if bench else ()) + names:
             view = QtWidgets.QPlainTextEdit()
             view.setReadOnly(True)
+            if name == 'BENCH stop path':
+                view.setStyleSheet('font-family:monospace')
             self.views[name] = view
             self.tabs.addTab(view, name)
         layout.addWidget(self.tabs, 1)
@@ -228,7 +250,11 @@ class Window(QtWidgets.QWidget):
         self.numbers['speed_mps'].blockSignals(False)
 
     def preset(self):
-        values = PRESETS[self.scenario.currentData()]
+        values = dict(PRESETS[self.scenario.currentData()])
+        if self.bench and self.scenario.currentData() == 'behind':
+            # Bench road (bench_world): the ambulance overtakes in the adjacent passing lane and stays published
+            # until well past the coordinator's 150 m release distance.
+            values.update(lateral_m=3.5, pass_m=400.)
         for key, value in values.items():
             if key in self.numbers:
                 self.numbers[key].setValue(value)
@@ -244,7 +270,8 @@ class Window(QtWidgets.QWidget):
     def start(self):
         try:
             c = self.config()
-            text = json.dumps(asdict(c), indent=2) + '\n\nPublish only in the isolated shadow domain?'
+            where = ('the isolated BENCH (no physical vehicle)' if self.bench else 'the isolated shadow domain')
+            text = json.dumps(asdict(c), indent=2) + f'\n\nPublish only in {where}?'
             if QtWidgets.QMessageBox.question(self, 'Review actual scenario parameters', text) != QtWidgets.QMessageBox.Yes:
                 return
             self.client.start(c)
@@ -275,17 +302,45 @@ class Window(QtWidgets.QWidget):
                      and s.get('mode') in ('shadow', 'simulation-validation')
                      and s.get('evaluator', {}).get('ready', False))
             self.start_button.setEnabled(bool(ready and s.get('state') not in ('STARTING', 'VALIDATING', 'RUNNING', 'CANCELLING')))
-            self.message.setText(f"{s.get('state','DISCONNECTED')}: {s.get('reason','')} {self.client.message}\n{s.get('isolation_error','')}\nActive vehicle delivery is disabled pending a separate safety review.")
+            bench_note = ('BENCH ONLY — NO PHYSICAL VEHICLE: stop requests reach only the real gate in the emulated '
+                          'vehicle domain and a simulated plant.' if self.bench else
+                          'Active vehicle delivery is disabled pending a separate safety review.')
+            if self.bench and not s.get('bench_only'):
+                bench_note += ' WARNING: the backend does not report the stop-bridge bench delivery.'
+            self.message.setText(f"{s.get('state','DISCONNECTED')}: {s.get('reason','')} {self.client.message}\n{s.get('isolation_error','')}\n{bench_note}")
             ev = {k: v for k, v in sample.items() if k not in ('algorithm', 'ego')}
             ev['algorithm_tau_s'] = [t.get('tau_s') for t in algorithm.get('tracks', []) if 'tau_s' in t]
             ev['timing_note'] = 'Algorithm tau retains its existing definition; relative_catchup_time_s uses relative closing speed.'
             values = [ev, algorithm, live, {k: v for k, v in s.items() if k not in ('sample', 'live_monitor')}]
-            for view, value in zip(self.views.values(), values):
+            views = list(self.views.values())
+            if self.bench:
+                from .bench_view import summary
+                latest, ages, operator = self.bench.snapshot()
+                text, _ = summary(latest, ages, sample, operator)
+                views[0].setPlainText(text)
+                views = views[1:]
+            for view, value in zip(views, values):
                 view.setPlainText(json.dumps(value, indent=2))
+
+    def bench_confirm(self):
+        from .bench_view import CONFIRM
+        text = ('Send the operator confirm_resume to the BENCH coordinator?\n\nBENCH ONLY — NO PHYSICAL VEHICLE. '
+                'The coordinator still applies all of its own release checks.')
+        if QtWidgets.QMessageBox.question(self, 'BENCH operator confirmation', text) == QtWidgets.QMessageBox.Yes:
+            self.bench.operator_call(CONFIRM)
+
+    def bench_reset(self):
+        from .bench_view import SUPERVISOR_RESET
+        text = ('Reset the BENCH supervisor latch (releases only the watchdog stop source, through its bridge)?\n\n'
+                'BENCH ONLY — NO PHYSICAL VEHICLE. Confirm that the scene is clear.')
+        if QtWidgets.QMessageBox.question(self, 'BENCH operator intervention', text) == QtWidgets.QMessageBox.Yes:
+            self.bench.operator_call(SUPERVISOR_RESET)
 
     def closeEvent(self, event):
         self.timer.stop()
         self.client.close()
+        if self.bench:
+            self.bench.close()
         event.accept()
 
 
@@ -294,13 +349,19 @@ def main(argv=None):
     parser.add_argument('--live-domain', type=int, default=0)
     parser.add_argument('--shadow-domain', type=int, default=191)
     parser.add_argument('--station-id', type=lambda value: int(value, 0), default=None)
+    parser.add_argument('--bench-vehicle-domain', type=int, default=None,
+                        help='BENCH ONLY stop-bridge bench: the emulated vehicle domain; --live-domain is the replica')
     args = parser.parse_args(argv)
     P.domains(args.live_domain, args.shadow_domain)
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
     os.environ.pop('CYCLONEDDS_URI', None)
+    bench = None
+    if args.bench_vehicle_domain is not None:
+        from .bench_view import BenchMonitor
+        bench = BenchMonitor(args.live_domain, args.bench_vehicle_domain, args.shadow_domain)
     app = QtWidgets.QApplication([sys.argv[0]])
     client = Client(args.shadow_domain, args.station_id)
-    window = Window(client)
+    window = Window(client, bench)
     window.show()
     try:
         app.exec_()

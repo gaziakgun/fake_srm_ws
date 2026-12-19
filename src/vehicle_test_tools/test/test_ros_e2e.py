@@ -101,6 +101,8 @@ def binary_context(tmp_path_factory):
         from autoware_lanelet2_extension_python.utility import utilities
         assert 1 in utilities.fromBinMsg(maps[0]).laneletLayer
         profile = Path(get_package_share_directory('cuip_v2x_emergency_yield'))/'config/vehicle_ev_classifier.yaml'
+        if not profile.exists():   # retired in 05ccd09 into vehicle_in_lane_stop.yaml (lateral off)
+            profile = profile.with_name('vehicle_in_lane_stop.yaml')
         config = yaml.safe_load(profile.read_text())
         config['/**']['ros__parameters'].update(monitored_station_ids=[], host_clock_check='assume_synced')
         params = root/'production_algorithm_fixture.yaml'
