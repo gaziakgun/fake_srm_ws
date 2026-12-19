@@ -11,6 +11,7 @@ import yaml
 from vehicle_test_tools import bench_world as W
 from vehicle_test_tools import stop_bridge as B
 from vehicle_test_tools.bench_vehicle_plant import Plant, refusal
+from vehicle_test_tools.bench_view import summary
 from vehicle_test_tools.bench_stack import domains_error
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -220,9 +221,82 @@ def test_backend_still_has_no_clients():
     bench monitor, behind confirmation dialogs."""
     text = (ROOT / 'vehicle_test_tools' / 'backend.py').read_text()
     assert "raise PermissionError('Vehicle backend has no service clients, resume or stop-release path')" in text
+    view = (ROOT / 'vehicle_test_tools' / 'bench_view.py').read_text()
+    assert view.count('create_client(') == 2 and 'SetStop' not in view
 
 
-# ------------------------------------------------------------------ bench stack hygiene
+# ------------------------------------------------------------------ panel summary
+def _statuses(**over):
+    base = dict(
+        coordinator={'state': 'WAITING_FOR_AMBULANCE', 'reason': 'holding', 'recommended_action': 'request_stop',
+                     'executed_action': 'request_stop', 'faults': [], 'ambulance_has_passed': False,
+                     'release_checks_ready': False, 'stop_acknowledgment': {
+                         'ownership_state': 'confirmed', 'hold_confirmed': True, 'outcome_unknown': False,
+                         'standstill': {'confirmed_under_own_stop': True}},
+                     'ev_classifier': {'tracks': [{'station': 4026531841, 'cls': 'BEHIND_APPROACHING',
+                                                   'response': 'YIELD', 'distance_m': 40., 'tau_s': 3.}]}},
+        supervisor={'node_state': 'alive', 'alarm': False, 'stop_held_in_gate': False, 'stop_acknowledgment': {}},
+        bridge_yield={'state': 'ARMED', 'arm_conditions': {'A1': {'ok': True}}},
+        bridge_watchdog={'state': 'ARMED', 'arm_conditions': {'A1': {'ok': True}}},
+        relay={'ok': True, 'gate_trusted': True, 'gate_trust': {'session': 1}},
+        plant={'speed': 0., 'x': 540., 'a_cmd': -1.5, 'a_sim': 0., 'gate_cmd_fresh': True, 'standstill': True},
+        gate=['cuip_v2x_emergency_yield'])
+    base.update(over)
+    return base, {k: .1 for k in base}
+
+
+def test_summary_is_labelled_bench_only_and_shows_every_required_field():
+    statuses, ages = _statuses()
+    text, interventions = summary(statuses, ages, {'active': True, 'relative_longitudinal_m': -40.,
+                                                   'distance_m': 40.2, 'relative_catchup_time_s': 2.7, 'speed_mps': 15.})
+    assert text.startswith('*** BENCH ONLY — NO PHYSICAL VEHICLE ***')
+    for needle in ('BEHIND_APPROACHING', 'time to arrival (catch-up) 2.7 s', 'state WAITING_FOR_AMBULANCE',
+                   'recommended action request_stop', 'executed BENCH action request_stop', 'stop ownership confirmed',
+                   'watchdog stop held in gate False', 'coordinator bridge: ARMED', 'supervisor bridge: ARMED',
+                   'gate trusted True', 'standstill confirmed under own stop: True', 'commanded accel -1.50',
+                   "gate sources (mirrored is_stopped): ['cuip_v2x_emergency_yield']"):
+        assert needle in text, needle
+    assert interventions == []
+
+
+def test_summary_lists_operator_interventions():
+    statuses, ages = _statuses(
+        bridge_yield={'state': 'DISARMED-FAULT', 'latched_fault': 'x', 'arm_conditions': {}},
+        relay={'ok': False, 'gate_trusted': False},
+        supervisor={'node_state': 'heartbeat lost', 'alarm': True, 'latch_reason': 'heartbeat missing',
+                    'stop_acknowledgment': {}})
+    statuses['coordinator'] = dict(statuses['coordinator'], faults=[{'name': 'release_response_timeout'}],
+                                   stop_acknowledgment={'outcome_unknown': True})
+    text, interventions = summary(statuses, ages)
+    joined = ' '.join(interventions)
+    assert 'coordinator bridge DISARMED' in joined and 'BOTH stop paths are disarmed' in joined
+    assert 'release_response_timeout' in joined and 'supervisor alarm' in joined
+    assert 'does not guarantee a held stop' in joined
+
+
+def test_summary_flags_stale_statuses():
+    statuses, ages = _statuses()
+    ages = dict(ages, coordinator=9., bridge_watchdog=9.)
+    text, interventions = summary(statuses, ages)
+    assert 'COORDINATOR  (STATUS STALE OR MISSING)' in text
+    assert any('supervisor bridge: no status' in x for x in interventions)
+
+
+def test_summary_offers_confirm_only_when_the_coordinator_is_ready():
+    statuses, ages = _statuses()
+    statuses['coordinator'] = dict(statuses['coordinator'], ambulance_has_passed=True, release_checks_ready=True)
+    _, interventions = summary(statuses, ages)
+    assert any('CONFIRM RESUME' in x for x in interventions)
+
+
+def test_panel_bench_mode_is_opt_in_and_labelled():
+    text = (ROOT / 'vehicle_test_tools' / 'panel.py').read_text()
+    assert "'--bench-vehicle-domain', type=int, default=None" in text
+    assert text.count('BENCH ONLY — NO PHYSICAL VEHICLE') >= 3
+    assert 'QMessageBox.question' in text.split('def bench_confirm', 1)[1].split('def bench_reset', 1)[0]
+    assert 'QMessageBox.question' in text.split('def bench_reset', 1)[1].split('def closeEvent', 1)[0]
+
+
 def test_stack_never_kills_by_pattern():
     text = (ROOT / 'vehicle_test_tools' / 'bench_stack.py').read_text()
     assert 'pkill' not in text and 'killall' not in text
