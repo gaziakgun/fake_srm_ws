@@ -169,6 +169,59 @@ def test_installed_hil_profile_still_names_the_gate_service():
         '/control/vehicle_cmd_gate/set_stop'
 
 
+# ------------------------------------------------------------------ delivery and backend arguments
+def test_bench_delivery_refuses_domain_5(monkeypatch):
+    from vehicle_test_tools.stop_bridge_bench_delivery import validate_environment
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    monkeypatch.delenv('CYCLONEDDS_URI', raising=False)
+    with pytest.raises(PermissionError):
+        validate_environment(5, 141, 142)
+    validate_environment(140, 141, 142)
+
+
+def test_bench_delivery_targets_only_the_hil_inputs():
+    from vehicle_test_tools.stop_bridge_bench_delivery import TOPICS
+    assert set(TOPICS.values()) == {'/v2x_hil/observations/srm', '/v2x_hil/observations/bsm'}
+
+
+def _args(*extra):
+    return ['--mode', 'simulation-validation', '--live-domain', '141', '--shadow-domain', '142',
+            '--params-file', '/tmp/x.yaml', '--station-id', '0xf0000001', *extra]
+
+
+def test_backend_accepts_the_bench_delivery_arguments():
+    from vehicle_test_tools.backend import arguments
+    o = arguments(_args('--stop-bridge-bench-delivery', '--vehicle-domain', '140'))
+    assert o.stop_bridge_bench_delivery and o.vehicle_domain == 140
+
+
+@pytest.mark.parametrize('extra, why', [
+    (['--stop-bridge-bench-delivery', '--vehicle-domain', '5'], 'domain 5'),
+    (['--stop-bridge-bench-delivery'], 'no vehicle domain'),
+    (['--stop-bridge-bench-delivery', '--vehicle-domain', '140', '--simulator-delivery'], 'two deliveries'),
+    (['--stop-bridge-bench-delivery', '--vehicle-domain', '140', '--fault-profile', 'delayed'], 'fault profile'),
+    (['--vehicle-domain', '140'], 'vehicle domain without a delivery')])
+def test_backend_refuses_bad_bench_arguments(extra, why):
+    from vehicle_test_tools.backend import arguments
+    with pytest.raises((ValueError, SystemExit)):
+        arguments(_args(*extra))
+
+
+def test_backend_refuses_the_bench_delivery_in_shadow_mode():
+    from vehicle_test_tools.backend import arguments
+    argv = _args('--stop-bridge-bench-delivery', '--vehicle-domain', '140')
+    argv[1] = 'shadow'
+    with pytest.raises(ValueError):
+        arguments(argv)
+
+
+def test_backend_still_has_no_clients():
+    """The bench adds no resume or release path to the backend: operator calls live only in the panel's
+    bench monitor, behind confirmation dialogs."""
+    text = (ROOT / 'vehicle_test_tools' / 'backend.py').read_text()
+    assert "raise PermissionError('Vehicle backend has no service clients, resume or stop-release path')" in text
+
+
 # ------------------------------------------------------------------ bench stack hygiene
 def test_stack_never_kills_by_pattern():
     text = (ROOT / 'vehicle_test_tools' / 'bench_stack.py').read_text()

@@ -171,7 +171,8 @@ class Ingress(Node):
 
 
 class Backend(Node):
-    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none', simulator_station_id=None, vehicle_shadow=None):
+    def __init__(self, context, ingress, log_root=None, configuration=None, require_evaluator=True, mode='shadow', fault_profile='none', simulator_station_id=None, vehicle_shadow=None,
+                 stop_bridge_bench=None):
         # Refuse disabled/tampered profiles before Node creates any ROS endpoints.
         self.profile = OperatingProfile(mode)
         self.profile.require_enabled()
@@ -195,6 +196,16 @@ class Backend(Node):
             VS.verify_test_input(self.configuration.path)
             if mode != 'shadow' or fault_profile != 'none':
                 raise ValueError('Vehicle shadow delivery requires the shadow profile and fault_profile=none')
+        if stop_bridge_bench is not None:
+            # (station, vehicle_domain): BENCH ONLY stop-bridge bench (stop_bridge_bench_delivery.py).
+            if simulator_station_id is not None or vehicle_shadow is not None:
+                raise ValueError('The stop-bridge bench delivery excludes every other delivery')
+            from .stop_bridge_bench_delivery import validate_environment as bench_environment
+            from .simulator_delivery import station_id as reserved_station
+            bench_environment(stop_bridge_bench[1], ingress.context.get_domain_id(), context.get_domain_id())
+            reserved_station(stop_bridge_bench[0])
+            if mode != 'simulation-validation' or fault_profile != 'none':
+                raise ValueError('The stop-bridge bench delivery requires simulation-validation and fault_profile=none')
         super().__init__('vehicle_test_backend', context=context, enable_rosout=False,
                          start_parameter_services=False, use_global_arguments=False)
         self.ingress = ingress
@@ -238,11 +249,16 @@ class Backend(Node):
         if vehicle_shadow is not None:
             from .vehicle_shadow_delivery import VehicleShadowDelivery
             self.vehicle_shadow_delivery = VehicleShadowDelivery(self, ingress.context, *vehicle_shadow)
+        self.stop_bridge_bench_delivery = None
+        if stop_bridge_bench is not None:
+            from .stop_bridge_bench_delivery import BenchDelivery
+            self.stop_bridge_bench_delivery = BenchDelivery(self, ingress.context, *stop_bridge_bench)
 
     @property
     def observation_delivery(self):
-        """The single configured target delivery (simulator or vehicle shadow), else None."""
-        return getattr(self, 'simulator_delivery', None) or getattr(self, 'vehicle_shadow_delivery', None)
+        """The single configured target delivery (simulator, vehicle shadow or stop-bridge bench), else None."""
+        return (getattr(self, 'simulator_delivery', None) or getattr(self, 'vehicle_shadow_delivery', None)
+                or getattr(self, 'stop_bridge_bench_delivery', None))
 
     def create_publisher(self, kind, topic, *args, **kwargs):
         if topic not in ('/parameter_events', P.SRM, P.BSM, P.SIM_SRM, P.SIM_BSM, P.MARKERS, P.STATUS, P.CONTEXT_MARKERS, P.MAP_MARKERS, *P.SHADOW_LIVE.values()):
@@ -522,6 +538,9 @@ class Backend(Node):
             state = dict(session=self.session, started_utc=self.started_utc,
                 simulator_delivery=self.simulator_delivery.report() if self.simulator_delivery else None,
                 vehicle_shadow_delivery=self.vehicle_shadow_delivery.report() if self.vehicle_shadow_delivery else None,
+                stop_bridge_bench_delivery=(self.stop_bridge_bench_delivery.report()
+                                            if self.stop_bridge_bench_delivery else None),
+                bench_only=self.stop_bridge_bench_delivery is not None,
                 evaluator=self.evaluation, evaluator_age_s=now-self.evaluation_receipt,
                 configuration=self.configuration.report(),
                 current_lanelet_id=current_lanelet, state=self.engine.state, reason=self.engine.reason, mode=self.profile.mode,
@@ -561,6 +580,9 @@ def arguments(argv=None):
     parser.add_argument('--vehicle-shadow-delivery', action='store_true',
                         help='physical-vehicle SHADOW test: --live-domain is the localhost REPLICA domain')
     parser.add_argument('--vehicle-domain', type=int, default=None)
+    parser.add_argument('--stop-bridge-bench-delivery', action='store_true',
+                        help='BENCH ONLY stop-bridge bench: --live-domain is the bench REPLICA domain, '
+                             '--vehicle-domain the emulated bench vehicle domain')
     result = parser.parse_args(argv)
     OperatingProfile(result.mode).require_enabled()
     P.domains(result.live_domain, result.shadow_domain, result.mode)
@@ -574,6 +596,20 @@ def arguments(argv=None):
             raise ValueError('Vehicle shadow delivery requires --vehicle-domain and the test --params-file')
         VS.domains(result.vehicle_domain, result.live_domain, result.shadow_domain)
         VS.station_id(result.station_id)
+        return result
+    if result.stop_bridge_bench_delivery:
+        from .bench_stack import domains_error
+        from .simulator_delivery import station_id
+        if result.simulator_delivery:
+            raise ValueError('Simulator and stop-bridge bench delivery are mutually exclusive')
+        if result.mode != 'simulation-validation' or result.fault_profile != 'none':
+            raise ValueError('Stop-bridge bench delivery requires --mode simulation-validation and fault_profile=none')
+        if result.vehicle_domain is None or not result.params_file:
+            raise ValueError('Stop-bridge bench delivery requires --vehicle-domain and the bench --params-file')
+        error = domains_error(result.vehicle_domain, result.live_domain, result.shadow_domain)
+        if error:
+            raise ValueError(error)
+        station_id(result.station_id)
         return result
     if result.vehicle_domain is not None:
         raise ValueError('--vehicle-domain requires --vehicle-shadow-delivery')
@@ -612,7 +648,9 @@ def main(argv=None):
                           mode=options.mode, fault_profile=options.fault_profile,
                           simulator_station_id=options.station_id if options.simulator_delivery else None,
                           vehicle_shadow=(options.station_id, options.vehicle_domain)
-                          if options.vehicle_shadow_delivery else None)
+                          if options.vehicle_shadow_delivery else None,
+                          stop_bridge_bench=(options.station_id, options.vehicle_domain)
+                          if options.stop_bridge_bench_delivery else None)
         ex_live.add_node(ingress)
         if backend.observation_delivery:
             ex_live.add_node(backend.observation_delivery.sink)
