@@ -28,6 +28,18 @@ def test_render_shows_alarms_first_and_tolerates_junk():
     assert O.render(None) == ['(no status)'] and O.render({})[0].startswith('Coordinator')
 
 
+def test_render_shows_the_compact_essentials_and_the_detailed_status_state():
+    c = dict(state='STOPPING', compact=True, decision=dict(station=4026531841, cls='BEHIND_APPROACHING', tau_s=6.2,
+                                                           distance_m=90.0), ownership='confirmed',
+             own_source_in_gate=True, context_stale=['route'], detail_age_s=None)
+    text = '\n'.join(O.render(dict(coordinator=c)))
+    assert 'compact status' in text and 'detailed status off' in text
+    assert '4026531841' in text and 'tau 6.2 s' in text and 'stop ownership confirmed' in text
+    assert "context stale ['route']" in text
+    c.update(detail_age_s=0.4, detail_tracks=2)
+    assert 'detailed status 0.4 s old, 2 tracks' in '\n'.join(O.render(dict(coordinator=c)))
+
+
 def test_reader_receives_and_never_sends(tmp_path):
     path = str(tmp_path / 's.sock')
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

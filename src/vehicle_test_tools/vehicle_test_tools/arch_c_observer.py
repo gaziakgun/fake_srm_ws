@@ -25,12 +25,21 @@ def render(summary):
     inj = summary.get('injector') or {}
     armed = c.get('armed') or {}
     h2 = c.get('h2') or {}
+    dec = c.get('decision') or {}
+    stale = c.get('context_stale') if 'context_stale' in c else c.get('context')
+    detail = ('detailed status off' if c.get('detail_age_s') is None else
+              f"detailed status {c.get('detail_age_s')} s old, {c.get('detail_tracks')} tracks")
     lines = [
-        f"Coordinator: state {c.get('state')}  (status age {c.get('age_s')} s)",
+        f"Coordinator: state {c.get('state')}  (status age {c.get('age_s')} s; "
+        f"{'compact' if c.get('compact') else 'full'} status; {detail})",
         f"  armed {armed.get('armed')}  remaining {armed.get('remaining_s')} s  encounter_armed {c.get('encounter_armed')}",
         f"  alarms {c.get('alarms') or []}  faults {c.get('faults') or []}",
-        f"  context fresh {c.get('context')}",
-        f"  H2 speed {h2.get('speed_mps')} / {h2.get('max_speed_mps')} m/s  blocking {h2.get('blocking')}",
+        f"  deciding track {dec.get('station')}  class {dec.get('cls')}  tau {dec.get('tau_s')} s  "
+        f"distance {dec.get('distance_m')} m  passed {c.get('passed')}",
+        f"  stop ownership {c.get('ownership')}  own source in gate {c.get('own_source_in_gate')}  "
+        f"dispatch blocked {c.get('dispatch_blocked')}",
+        f"  context stale {stale or []}",
+        f"  H2 speed {h2.get('speed_mps')} m/s  blocking {h2.get('blocking')}",
         f"  release blockers {c.get('release_blockers') or []}",
         f"Supervisor: {s.get('node_state')}  alarm {s.get('alarm')}  latch {s.get('latch_reason')}",
         f"  operator alarms {s.get('operator_alarms') or []}",
