@@ -4,6 +4,10 @@ Reads the hil_test_station's read-only status socket (JSON lines) and shows it. 
 (no rclpy import), sends nothing on the socket, and has no control that commands anything: arming, confirm,
 reset and the injector are operated only in the station process.
 
+DBW block (H2_TEST_CARD.md P4/A11): the station's read-only view of the three Raptor reports
+{brake,accelerator_pedal,steering}_report: each `enabled` flag and fault flags. Shown first, with an ABORT
+banner when any report is enabled or faulted and a "do not arm" banner when it cannot be verified.
+
   vehicle_test_arch_c_observer --status-socket /path/to/station.sock
 """
 import argparse
@@ -14,6 +18,32 @@ import threading
 import time
 
 TITLE = 'ARCH C OBSERVER — READ ONLY • REQUIRES VEHICLE TEAM REVIEW — not deployable until approved'
+
+
+DBW_REPORTS = ('brake', 'accelerator_pedal', 'steering')
+
+
+def render_dbw(dbw):
+    """DBW lines (pure): banner first when the DBW is not verified disabled."""
+    if not isinstance(dbw, dict):
+        return ['!!! DBW: not reported by the station: cannot verify the DBW is disabled (P4); do not arm !!!']
+    reports = dbw.get('reports') or {}
+    parts = []
+    for key in DBW_REPORTS:
+        r = reports.get(key) or {}
+        parts.append(f"{key} enabled {r.get('enabled')} faults {r.get('faults')} age {r.get('age_s')} s")
+    lines = [f"DBW: {dbw.get('verdict')}  ({dbw.get('namespace')}"
+             + ('' if dbw.get('msgs_available', True) else '; raptor_dbw_msgs not installed') + ')',
+             '  ' + ' | '.join(parts)]
+    seen = dbw.get('seen_this_session') or []
+    if seen:
+        lines.append('  seen this session: ' + ', '.join(f"{e.get('report')} {e.get('kind')}" for e in seen))
+    if dbw.get('disabled') is True:
+        return lines
+    reasons = ', '.join(dbw.get('alarms') or []) or 'unknown'
+    if any((reports.get(k) or {}).get('enabled') or (reports.get(k) or {}).get('faults') for k in DBW_REPORTS):
+        return [f'*** DBW ENABLED OR FAULT: ABORT (A11); press B; no R1 until disabled: {reasons} ***'] + lines
+    return [f'!!! DBW NOT VERIFIED DISABLED (P4): do not arm: {reasons} !!!'] + lines
 
 
 def render(summary):
@@ -53,7 +83,7 @@ def render(summary):
     alarms = (c.get('alarms') or []) + (s.get('operator_alarms') or [])
     if alarms or s.get('alarm'):
         lines.insert(0, '*** ALARM: ' + ', '.join(sorted(set(alarms)) or [str(s.get('latch_reason'))]) + ' ***')
-    return lines
+    return render_dbw(summary.get('dbw')) + lines      # the DBW state (and its banner) always leads
 
 
 class Reader:
@@ -111,7 +141,7 @@ def main(argv=None):
     timer = QtCore.QTimer()
     timer.timeout.connect(refresh)
     timer.start(250)
-    window.resize(900, 360)
+    window.resize(1000, 420)
     window.show()
     sys.exit(app.exec_())
 

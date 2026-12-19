@@ -24,8 +24,13 @@ def test_observer_imports_no_ros_and_has_no_command_controls():
 def test_render_shows_alarms_first_and_tolerates_junk():
     lines = O.render(dict(coordinator=dict(state='WAITING', alarms=['context_lost_route']),
                           supervisor=dict(node_state='alive', operator_alarms=['h2_speed_lock'])))
-    assert lines[0].startswith('*** ALARM') and 'context_lost_route' in lines[0] and 'h2_speed_lock' in lines[0]
-    assert O.render(None) == ['(no status)'] and O.render({})[0].startswith('Coordinator')
+    assert lines[0].startswith('!!! DBW: not reported')              # the DBW state always leads
+    assert lines[1].startswith('*** ALARM') and 'context_lost_route' in lines[1] and 'h2_speed_lock' in lines[1]
+    assert O.render(None) == ['(no status)']
+    assert 'DBW: not reported' in O.render({})[0] and O.render({})[1].startswith('Coordinator')
+    both = O.render(dict(dbw=_dbw('x', False, ['brake: ENABLED'], brake=dict(enabled=True, faults=[])),
+                         coordinator=dict(alarms=['a'])))
+    assert both[0].startswith('*** DBW ENABLED') and any(l.startswith('*** ALARM') for l in both)
 
 
 def test_render_shows_the_compact_essentials_and_the_detailed_status_state():
@@ -41,9 +46,43 @@ def test_render_shows_the_compact_essentials_and_the_detailed_status_state():
 
 
 def test_render_shows_the_hil_integration_mode_note():
-    note = 'HIL integration mode: AUTONOMOUS not required; no physical effect expected while not engaged'
+    note = 'HIL integration mode: AUTONOMOUS not required; no physical effect only while the DBW is not enabled'
     assert any(note in line for line in O.render(dict(coordinator=dict(state='IDLE', integration=note))))
     assert not any('integration' in line for line in O.render(dict(coordinator=dict(state='IDLE'))))
+
+
+def _dbw(verdict, disabled, alarms=(), **reports):
+    base = {k: dict(enabled=False, faults=[], age_s=0.1) for k in O.DBW_REPORTS}
+    base.update(reports)
+    return dict(verdict=verdict, disabled=disabled, alarms=list(alarms), reports=base,
+                namespace='/raptor_dbw_interface', msgs_available=True, seen_this_session=[])
+
+
+def test_render_shows_the_three_dbw_flags_and_no_banner_when_disabled():
+    lines = O.render(dict(dbw=_dbw('DBW DISABLED', True), coordinator=dict(state='IDLE')))
+    assert lines[0].startswith('DBW: DBW DISABLED')
+    for key in O.DBW_REPORTS:
+        assert f'{key} enabled False faults []' in lines[1]
+    assert not any(l.startswith(('***', '!!!')) for l in lines)
+
+
+def test_render_dbw_enabled_or_fault_is_an_abort_banner_first():
+    d = _dbw('DBW ENABLED OR FAULT: ABORT (A11)', False, ['steering: ENABLED'],
+             steering=dict(enabled=True, faults=[], age_s=0.0))
+    d['seen_this_session'] = [dict(t=1.0, report='steering', kind='enabled')]
+    lines = O.render(dict(dbw=d, coordinator=dict(state='IDLE')))
+    assert lines[0].startswith('*** DBW ENABLED OR FAULT: ABORT') and 'steering: ENABLED' in lines[0]
+    assert any('seen this session: steering enabled' in l for l in lines)
+    d = _dbw('x', False, ['brake: fault fault_brake_system'], brake=dict(enabled=False, faults=['fault_brake_system']))
+    assert O.render(dict(dbw=d))[0].startswith('*** DBW ENABLED OR FAULT: ABORT')
+
+
+def test_render_dbw_unknown_is_a_do_not_arm_banner():
+    d = _dbw('DBW UNKNOWN: do not arm (P4)', False, ['brake: no report'], brake=dict(enabled=None, faults=None))
+    d['msgs_available'] = False
+    lines = O.render(dict(dbw=d))
+    assert lines[0].startswith('!!! DBW NOT VERIFIED DISABLED (P4): do not arm') and 'brake: no report' in lines[0]
+    assert 'raptor_dbw_msgs not installed' in lines[1]
 
 
 def test_reader_receives_and_never_sends(tmp_path):
