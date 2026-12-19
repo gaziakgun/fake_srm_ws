@@ -1,0 +1,109 @@
+"""Architecture C observer GUI — OBSERVER ONLY (ARCH_C.md in cuip_v2x_emergency_yield). EXPERIMENTAL.
+
+Reads the hil_test_station's read-only status socket (JSON lines) and shows it. It is NOT a DDS participant
+(no rclpy import), sends nothing on the socket, and has no control that commands anything: arming, confirm,
+reset and the injector are operated only in the station process.
+
+  vehicle_test_arch_c_observer --status-socket /path/to/station.sock
+"""
+import argparse
+import json
+import socket
+import sys
+import threading
+import time
+
+TITLE = 'ARCH C OBSERVER — READ ONLY • REQUIRES VEHICLE TEAM REVIEW — not deployable until approved'
+
+
+def render(summary):
+    """Display lines for one station status summary (pure)."""
+    if not isinstance(summary, dict):
+        return ['(no status)']
+    c = summary.get('coordinator') or {}
+    s = summary.get('supervisor') or {}
+    inj = summary.get('injector') or {}
+    armed = c.get('armed') or {}
+    h2 = c.get('h2') or {}
+    lines = [
+        f"Coordinator: state {c.get('state')}  (status age {c.get('age_s')} s)",
+        f"  armed {armed.get('armed')}  remaining {armed.get('remaining_s')} s  encounter_armed {c.get('encounter_armed')}",
+        f"  alarms {c.get('alarms') or []}  faults {c.get('faults') or []}",
+        f"  context fresh {c.get('context')}",
+        f"  H2 speed {h2.get('speed_mps')} / {h2.get('max_speed_mps')} m/s  blocking {h2.get('blocking')}",
+        f"  release blockers {c.get('release_blockers') or []}",
+        f"Supervisor: {s.get('node_state')}  alarm {s.get('alarm')}  latch {s.get('latch_reason')}",
+        f"  operator alarms {s.get('operator_alarms') or []}",
+        f"Gate sources: {summary.get('gate_sources')}",
+        f"Injector: {'ACTIVE' if inj.get('active') else 'idle'}"
+        + (f"  sending {inj.get('sending')}  {inj.get('speed_mps')} m/s  sent {inj.get('sent')}  "
+           f"remaining {inj.get('remaining_s')} s" if inj.get('active') else ''),
+    ]
+    alarms = (c.get('alarms') or []) + (s.get('operator_alarms') or [])
+    if alarms or s.get('alarm'):
+        lines.insert(0, '*** ALARM: ' + ', '.join(sorted(set(alarms)) or [str(s.get('latch_reason'))]) + ' ***')
+    return lines
+
+
+class Reader:
+    """Receives JSON lines from the station socket; never writes to it."""
+
+    def __init__(self, path):
+        self.path, self.latest, self.received, self.error = path, None, None, ''
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.connect(self.path)
+                    conn.shutdown(socket.SHUT_WR)          # observer: nothing is ever sent
+                    buf = b''
+                    while True:
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        *lines, buf = buf.split(b'\n')
+                        for line in lines:
+                            try:
+                                self.latest, self.received, self.error = json.loads(line), time.monotonic(), ''
+                            except ValueError:
+                                pass
+            except OSError as exc:
+                self.error = str(exc)
+            time.sleep(1.)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--status-socket', required=True)
+    o = p.parse_args(argv)
+    from PyQt5 import QtCore, QtWidgets
+    app = QtWidgets.QApplication(sys.argv)
+    window = QtWidgets.QWidget()
+    window.setWindowTitle(TITLE)
+    layout = QtWidgets.QVBoxLayout(window)
+    title = QtWidgets.QLabel(TITLE)
+    title.setStyleSheet('font-weight: bold')
+    body = QtWidgets.QLabel('waiting for the station…')
+    body.setStyleSheet('font-family: monospace')
+    layout.addWidget(title)
+    layout.addWidget(body)
+    reader = Reader(o.status_socket)
+
+    def refresh():
+        age = None if reader.received is None else time.monotonic() - reader.received
+        stale = age is None or age > 2.
+        head = (f'STATION STATUS STALE ({reader.error or "no data"})' if stale else f'status age {age:.1f} s')
+        body.setText('\n'.join([head] + render(reader.latest)))
+    timer = QtCore.QTimer()
+    timer.timeout.connect(refresh)
+    timer.start(250)
+    window.resize(900, 360)
+    window.show()
+    sys.exit(app.exec_())
+
+
+if __name__ == '__main__':
+    main()
