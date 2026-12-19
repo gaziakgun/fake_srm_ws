@@ -7,6 +7,8 @@ reset and the injector are operated only in the station process.
 DBW block (H2_TEST_CARD.md P4/A11): the station's read-only view of the three Raptor reports
 {brake,accelerator_pedal,steering}_report: each `enabled` flag and fault flags. Shown first, with an ABORT
 banner when any report is enabled or faulted and a "do not arm" banner when it cannot be verified.
+It also shows the COORDINATOR's DBW interlock (the enforcement: arming refused, new stops blocked) and the last
+arming refusal; the coordinator alarm dbw_not_disabled raises the A11 banner.
 
   vehicle_test_arch_c_observer --status-socket /path/to/station.sock
 """
@@ -46,6 +48,21 @@ def render_dbw(dbw):
     return [f'!!! DBW NOT VERIFIED DISABLED (P4): do not arm: {reasons} !!!'] + lines
 
 
+A11_BANNER = '*** A11: DBW NOT DISABLED WHILE ARMED: ABORT, safety driver presses B; no R1 until disabled ***'
+
+
+def render_interlock(c):
+    """The coordinator's DBW interlock and arming refusal (pure)."""
+    lines = []
+    ilk = c.get('dbw_interlock')
+    if isinstance(ilk, dict):
+        lines.append(f"  DBW interlock (coordinator): {ilk.get('verdict')}"
+                     + (f"  blocking: {ilk.get('blocking')}" if ilk.get('blocking') else ''))
+    if c.get('arm_refusal'):
+        lines.append(f"  last arm refusal: {c.get('arm_refusal')}")
+    return lines
+
+
 def render(summary):
     """Display lines for one station status summary (pure)."""
     if not isinstance(summary, dict):
@@ -80,10 +97,12 @@ def render(summary):
     ]
     if c.get('integration'):
         lines.insert(1, f"  ** {c.get('integration')} **")
+    lines[1:1] = render_interlock(c)
     alarms = (c.get('alarms') or []) + (s.get('operator_alarms') or [])
     if alarms or s.get('alarm'):
         lines.insert(0, '*** ALARM: ' + ', '.join(sorted(set(alarms)) or [str(s.get('latch_reason'))]) + ' ***')
-    return render_dbw(summary.get('dbw')) + lines      # the DBW state (and its banner) always leads
+    a11 = [A11_BANNER] if 'dbw_not_disabled' in (c.get('alarms') or []) else []
+    return a11 + render_dbw(summary.get('dbw')) + lines      # the DBW state (and its banners) always leads
 
 
 class Reader:

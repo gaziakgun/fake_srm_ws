@@ -85,6 +85,24 @@ def test_render_dbw_unknown_is_a_do_not_arm_banner():
     assert 'raptor_dbw_msgs not installed' in lines[1]
 
 
+def test_render_shows_the_coordinator_interlock_and_the_arm_refusal():
+    c = dict(state='IDLE', dbw_interlock=dict(verdict='DBW UNKNOWN: do not arm (P4)', blocking='brake report missing'),
+             arm_refusal='DBW not verified disabled: brake report missing')
+    text = '\n'.join(O.render(dict(dbw=_dbw('DBW DISABLED', True), coordinator=c)))
+    assert 'DBW interlock (coordinator): DBW UNKNOWN: do not arm (P4)  blocking: brake report missing' in text
+    assert 'last arm refusal: DBW not verified disabled: brake report missing' in text
+    assert O.A11_BANNER not in text
+
+
+def test_render_coordinator_dbw_alarm_raises_the_a11_banner_first():
+    c = dict(state='STOPPING', alarms=['dbw_not_disabled'],
+             dbw_interlock=dict(verdict='DBW ENABLED OR FAULT: ABORT (A11)', blocking='steering ENABLED'))
+    lines = O.render(dict(dbw=_dbw('x', False, ['steering: ENABLED'], steering=dict(enabled=True, faults=[])),
+                          coordinator=c))
+    assert lines[0] == O.A11_BANNER and lines[1].startswith('*** DBW ENABLED OR FAULT')
+    assert any(l.startswith('*** ALARM') and 'dbw_not_disabled' in l for l in lines)
+
+
 def test_reader_receives_and_never_sends(tmp_path):
     path = str(tmp_path / 's.sock')
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
