@@ -40,6 +40,12 @@ def test_render_shows_the_compact_essentials_and_the_detailed_status_state():
     assert 'detailed status 0.4 s old, 2 tracks' in '\n'.join(O.render(dict(coordinator=c)))
 
 
+def test_render_shows_the_hil_integration_mode_note():
+    note = 'HIL integration mode: AUTONOMOUS not required; no physical effect expected while not engaged'
+    assert any(note in line for line in O.render(dict(coordinator=dict(state='IDLE', integration=note))))
+    assert not any('integration' in line for line in O.render(dict(coordinator=dict(state='IDLE'))))
+
+
 def test_reader_receives_and_never_sends(tmp_path):
     path = str(tmp_path / 's.sock')
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -48,6 +48,8 @@ def render(summary):
         + (f"  sending {inj.get('sending')}  {inj.get('speed_mps')} m/s  sent {inj.get('sent')}  "
            f"remaining {inj.get('remaining_s')} s" if inj.get('active') else ''),
     ]
+    if c.get('integration'):
+        lines.insert(1, f"  ** {c.get('integration')} **")
     alarms = (c.get('alarms') or []) + (s.get('operator_alarms') or [])
     if alarms or s.get('alarm'):
         lines.insert(0, '*** ALARM: ' + ', '.join(sorted(set(alarms)) or [str(s.get('latch_reason'))]) + ' ***')
