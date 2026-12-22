@@ -103,6 +103,52 @@ def test_render_coordinator_dbw_alarm_raises_the_a11_banner_first():
     assert any(l.startswith('*** ALARM') and 'dbw_not_disabled' in l for l in lines)
 
 
+def test_render_shows_the_status_truncated_note_under_the_coordinator_line():
+    note = 'compact status truncated: dropped reason, decision (over the 1024 B bound)'
+    lines = O.render(dict(dbw=_dbw('DBW DISABLED', True), coordinator=dict(state='STOPPING', status_truncated=note)))
+    i = next(i for i, l in enumerate(lines) if l.startswith('Coordinator'))
+    assert lines[i + 1] == f'  ** {note} **'
+    assert not any('**' in l for l in O.render(dict(dbw=_dbw('DBW DISABLED', True), coordinator=dict(state='IDLE'))))
+
+
+def _h2b(dbw, **coordinator):
+    return dict(profile='vehicle_hil_h2b', mode_banner='H2b — DBW ENABLED — vehicle moving', operation_mode='AUTONOMOUS',
+                ego=dict(speed_mps=3.0, age_s=0.02), dbw=dbw, coordinator=dict(state='IDLE', **coordinator))
+
+
+def _enabled(**reports):
+    d = _dbw('H2b DBW ENABLED: vehicle moving', False, [f'{k}: ENABLED' for k in O.DBW_REPORTS],
+             **{k: dict(enabled=True, faults=[], age_s=0.02) for k in O.DBW_REPORTS})
+    d['reports'].update(reports)
+    d['enabled_all'] = True
+    return d
+
+
+def test_render_h2b_banner_leads_and_an_enabled_dbw_is_not_an_abort():
+    lines = O.render(_h2b(_enabled()))
+    assert lines[0].startswith('=== H2b — DBW ENABLED — vehicle moving ===') and 'AUTONOMOUS' in lines[0]
+    assert lines[1].startswith('DBW: H2b DBW ENABLED')
+    assert not any(l.startswith(('***', '!!!')) for l in lines)
+
+
+def test_render_h2b_fault_unknown_takeover_and_the_coordinator_alarm():
+    d = _enabled(brake=dict(enabled=True, faults=['fault_brake_system'], age_s=0.02))
+    d.update(enabled_all=False, verdict='H2b DBW FAULT: ABORT (B)', alarms=['brake: fault fault_brake_system'])
+    assert O.render(_h2b(d))[1].startswith('*** H2b DBW FAULT: ABORT')
+    d = _dbw('H2b DBW UNKNOWN: do not arm / ABORT (B)', False, ['steering: stale (0.9 s)'])
+    assert O.render(_h2b(d))[1].startswith('!!! H2b DBW NOT VERIFIED')
+    d = _dbw('H2b DBW DISABLED: driver took over', True)
+    assert O.render(_h2b(d))[1].startswith('H2b: DBW DISABLED (takeover)')
+    lines = O.render(_h2b(_enabled(), alarms=['dbw_fault_or_unknown']))
+    assert lines[1] == O.H2B_FAULT_BANNER and any(l.startswith('*** ALARM') for l in lines)
+
+
+def test_render_h2_station_banner_never_displaces_the_dbw_lines():
+    lines = O.render(dict(mode_banner='H2 — stationary — DBW must be DISABLED', profile='vehicle_hil_stop_only',
+                          dbw=_dbw('DBW DISABLED', True), coordinator=dict(state='IDLE')))
+    assert lines[0].startswith('DBW: DBW DISABLED') and lines[2] == '=== H2 — stationary — DBW must be DISABLED ==='
+
+
 def test_reader_receives_and_never_sends(tmp_path):
     path = str(tmp_path / 's.sock')
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
